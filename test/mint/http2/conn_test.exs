@@ -131,6 +131,26 @@ defmodule Mint.HTTP2Test do
       assert_http2_error error, {:protocol_error, "received invalid frame ping during handshake"}
       refute HTTP2.open?(conn)
     end
+
+    @tag :no_connection
+    test "handshaking?/1 is true until the server's SETTINGS frame arrives",
+         %{server_port: port, server_socket_task: server_socket_task} do
+      assert {:ok, %HTTP2{} = conn} =
+               HTTP2.connect(:https, "localhost", port,
+                 transport_opts: [verify: :verify_none],
+                 mode: :passive
+               )
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert :ok = TestServer.perform_http2_handshake(server_socket)
+      assert HTTP2.handshaking?(conn)
+
+      :ok = :ssl.send(server_socket, Frame.encode(settings(params: [])))
+
+      assert {:ok, %HTTP2{} = conn, []} = HTTP2.recv(conn, 0, 1000)
+      refute HTTP2.handshaking?(conn)
+      assert HTTP2.open?(conn)
+    end
   end
 
   describe "oversized frames" do
