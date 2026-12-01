@@ -110,6 +110,10 @@ defmodule Mint.HTTP2Test do
       assert {:error, conn, error, _responses = []} = HTTP2.recv(conn, 0, 1000)
       assert_http2_error error, {:server_closed_connection, :internal_error, "Some error"}
       refute HTTP2.open?(conn)
+
+      assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :goaway
     end
 
     @tag :no_connection
@@ -781,6 +785,71 @@ defmodule Mint.HTTP2Test do
         assert HTTP2.get_window_size(conn, :connection) == expected_window_size
         conn
       end)
+    end
+
+    test "the :closed error says the client closed the connection", %{conn: conn} do
+      {conn, ref} = open_request(conn, :stream)
+      assert {:ok, conn} = HTTP2.close(conn)
+
+      assert {:error, conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :client_closed
+      assert Exception.message(error) == "the connection is closed (closed with close/1)"
+
+      assert {:error, _conn, error} = HTTP2.stream_request_body(conn, ref, :eof)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :client_closed
+    end
+
+    test "the :closed error says the server closed the socket", %{conn: conn} do
+      assert {:ok, conn, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+
+      assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :remote_closed
+
+      assert Exception.message(error) ==
+               "the connection is closed (the server closed the socket)"
+    end
+
+    test "the :closed error says receiving data failed", %{conn: conn} do
+      assert {:error, conn, _error, []} =
+               HTTP2.stream(conn, {:ssl_error, conn.socket, :etimedout})
+
+      assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :recv_failed
+    end
+
+    @tag :with_transport_mock
+    test "the :closed error says sending data failed", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:error, conn, error} = HTTP2.ping(conn)
+      assert_transport_error error, :closed
+
+      assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :send_failed
+    end
+
+    test "the :closed error says the server sent an invalid frame", %{conn: conn} do
+      max_window_increment = 2_147_483_647
+
+      assert {:error, conn, _error, []} =
+               stream_frames(conn, [
+                 window_update(stream_id: 0, window_size_increment: max_window_increment)
+               ])
+
+      assert_recv_frames [goaway(error_code: :flow_control_error)]
+
+      assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :invalid_frame
     end
 
     test "close/1 properly closes socket on active connection", %{conn: conn} do

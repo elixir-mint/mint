@@ -32,6 +32,23 @@ defmodule Mint.HTTPError do
         * `{:unexpected_trailing_responses, responses}` - when the proxy returns
           unexpected responses (`responses`).
 
+    * `:closed_reason` - why the connection was closed, when `:reason` is `:closed`
+      and the connection knows it. It's `nil` otherwise. Currently only set by
+      `Mint.HTTP2`. Can be one of:
+
+      * `:client_closed` - the connection was closed with `Mint.HTTP.close/1`.
+
+      * `:remote_closed` - the server closed the socket.
+
+      * `:recv_failed` - receiving data from the socket failed.
+
+      * `:send_failed` - sending data to the socket failed because it was closed.
+
+      * `:goaway` - the server sent a GOAWAY frame during the HTTP/2 handshake.
+
+      * `:invalid_frame` - the client closed the connection because the server sent
+        a frame that violates the HTTP/2 protocol.
+
   ## Message representation
 
   If you want to convert an error reason to a human-friendly message (for example
@@ -60,14 +77,39 @@ defmodule Mint.HTTPError do
   @type reason :: HTTP1.error_reason() | HTTP2.error_reason() | proxy_reason() | term()
 
   @typedoc """
+  Why the connection was closed. See the `:closed_reason` field.
+  """
+  @typedoc since: "1.12.0"
+  @type closed_reason() ::
+          :client_closed
+          | :remote_closed
+          | :recv_failed
+          | :send_failed
+          | :goaway
+          | :invalid_frame
+
+  @typedoc """
   Type for the `Mint.HTTPError` exception struct.
   """
-  @type t() :: %__MODULE__{reason: reason()}
+  @type t() :: %__MODULE__{reason: reason(), closed_reason: closed_reason() | nil}
 
-  defexception [:reason, :module]
+  defexception [:reason, :module, :closed_reason]
 
   @impl true
-  def message(%__MODULE__{reason: reason, module: module}) do
+  def message(%__MODULE__{reason: reason, module: module, closed_reason: nil}) do
     module.format_error(reason)
   end
+
+  def message(%__MODULE__{reason: reason, module: module, closed_reason: closed_reason}) do
+    module.format_error(reason) <> " (" <> format_closed_reason(closed_reason) <> ")"
+  end
+
+  defp format_closed_reason(:client_closed), do: "closed with close/1"
+  defp format_closed_reason(:remote_closed), do: "the server closed the socket"
+  defp format_closed_reason(:recv_failed), do: "receiving data failed"
+  defp format_closed_reason(:send_failed), do: "sending data failed"
+  defp format_closed_reason(:goaway), do: "the server sent a GOAWAY frame during the handshake"
+
+  defp format_closed_reason(:invalid_frame),
+    do: "the server sent a frame that violates the HTTP/2 protocol"
 end
