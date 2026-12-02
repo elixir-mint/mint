@@ -193,6 +193,9 @@ defmodule Mint.HTTP2 do
     # Connection state (open, closed, and so on).
     :state,
 
+    # Why the connection was closed, see Mint.HTTPError.closed_reason().
+    :closed_reason,
+
     # Fields of the connection.
     buffer: "",
     # Highest stream ID the server has promised through PUSH_PROMISE. Promised IDs must
@@ -357,7 +360,8 @@ defmodule Mint.HTTP2 do
   The values can be:
 
     * `:closed` - when you try to make a request or stream a body chunk but the connection
-      is closed.
+      is closed. The `:closed_reason` field of the `Mint.HTTPError` tells why the
+      connection was closed.
 
     * `:closed_for_writing` - when you try to make a request or stream a body chunk but
       the connection is closed for writing. This means you cannot issue any more requests.
@@ -509,17 +513,17 @@ defmodule Mint.HTTP2 do
     send_connection_error!(conn, :no_error, "connection peacefully closed by client")
   catch
     {:mint, conn, %HTTPError{reason: {:no_error, _}}} ->
-      {:ok, conn}
+      {:ok, %{conn | closed_reason: :client_closed}}
   end
 
   def close(%__MODULE__{state: {:goaway, _error_code, _debug_data}} = conn) do
     _ = conn.transport.close(conn.socket)
-    {:ok, put_in(conn.state, :closed)}
+    {:ok, %{conn | state: :closed, closed_reason: :client_closed}}
   end
 
   def close(%__MODULE__{state: :handshaking} = conn) do
     _ = conn.transport.close(conn.socket)
-    {:ok, put_in(conn.state, :closed)}
+    {:ok, %{conn | state: :closed, closed_reason: :client_closed}}
   end
 
   def close(%__MODULE__{state: :closed} = conn) do
@@ -628,7 +632,7 @@ defmodule Mint.HTTP2 do
   def request(conn, method, path, headers, body)
 
   def request(%__MODULE__{state: :closed} = conn, _method, _path, _headers, _body) do
-    {:error, conn, wrap_error(:closed)}
+    {:error, conn, %HTTPError{wrap_error(:closed) | closed_reason: conn.closed_reason}}
   end
 
   def request(
@@ -673,7 +677,7 @@ defmodule Mint.HTTP2 do
   def stream_request_body(conn, request_ref, chunk)
 
   def stream_request_body(%__MODULE__{state: :closed} = conn, _request_ref, _chunk) do
-    {:error, conn, wrap_error(:closed)}
+    {:error, conn, %HTTPError{wrap_error(:closed) | closed_reason: conn.closed_reason}}
   end
 
   def stream_request_body(
@@ -1158,7 +1162,8 @@ defmodule Mint.HTTP2 do
   def stream(%__MODULE__{socket: socket} = conn, {tag, socket, reason})
       when tag in [:tcp_error, :ssl_error] do
     error = conn.transport.wrap_error(reason)
-    {:error, %{conn | state: :closed}, error, _responses = []}
+    conn = %{conn | state: :closed, closed_reason: conn.closed_reason || :recv_failed}
+    {:error, conn, error, _responses = []}
   end
 
   def stream(%__MODULE__{socket: socket} = conn, {tag, socket})
@@ -1172,8 +1177,11 @@ defmodule Mint.HTTP2 do
       {:ok, %{mode: mode, state: state} = conn, responses}
       when mode == :active and state != :closed ->
         case transport.setopts(socket, active: :once) do
-          :ok -> {:ok, conn, responses}
-          {:error, reason} -> {:error, put_in(conn.state, :closed), reason, responses}
+          :ok ->
+            {:ok, conn, responses}
+
+          {:error, reason} ->
+            {:error, %{conn | state: :closed, closed_reason: :recv_failed}, reason, responses}
         end
 
       other ->
@@ -1226,7 +1234,7 @@ defmodule Mint.HTTP2 do
         {:error, conn, error, []}
 
       {:error, error} ->
-        {:error, %{conn | state: :closed}, error, _responses = []}
+        {:error, %{conn | state: :closed, closed_reason: :recv_failed}, error, _responses = []}
     end
   catch
     :throw, {:mint, conn, error, responses} -> {:error, conn, error, Enum.reverse(responses)}
@@ -1474,7 +1482,7 @@ defmodule Mint.HTTP2 do
   ## Helpers
 
   defp handle_closed(conn) do
-    conn = put_in(conn.state, :closed)
+    conn = %{conn | state: :closed, closed_reason: conn.closed_reason || :remote_closed}
 
     if conn.open_client_stream_count > 0 or conn.open_server_stream_count > 0 do
       error = conn.transport.wrap_error(:closed)
@@ -2030,7 +2038,7 @@ defmodule Mint.HTTP2 do
         conn.state == :handshaking and type == :goaway ->
           goaway(error_code: error_code, debug_data: debug_data) = frame
           error = wrap_error({:server_closed_connection, error_code, debug_data})
-          throw({:mint, %{conn | state: :closed}, error, []})
+          throw({:mint, %{conn | state: :closed, closed_reason: :goaway}, error, []})
 
         conn.state == :handshaking and type != :settings ->
           debug_data = "received invalid frame #{type} during handshake"
@@ -3240,7 +3248,7 @@ defmodule Mint.HTTP2 do
         "header block fragments exceed #{max_block_size} bytes, the bound for " <>
           "SETTINGS_MAX_HEADER_LIST_SIZE of #{max_size} bytes"
 
-      send_connection_error!(conn, :protocol_error, debug_data)
+      send_connection_error!(conn, :protocol_error, debug_data, :limit_exceeded)
     else
       conn
     end
@@ -3248,7 +3256,12 @@ defmodule Mint.HTTP2 do
 
   ## General helpers
 
+  @spec send_connection_error!(t(), atom(), String.t()) :: no_return()
   defp send_connection_error!(conn, error_code, debug_data) do
+    send_connection_error!(conn, error_code, debug_data, :protocol_violation)
+  end
+
+  defp send_connection_error!(conn, error_code, debug_data, closed_reason) do
     frame =
       goaway(
         stream_id: 0,
@@ -3263,7 +3276,8 @@ defmodule Mint.HTTP2 do
     _ = conn.transport.send(conn.socket, Frame.encode(frame))
     _ = conn.transport.close(conn.socket)
 
-    throw({:mint, %{conn | state: :closed}, wrap_error({error_code, debug_data})})
+    conn = %{conn | state: :closed, closed_reason: closed_reason}
+    throw({:mint, conn, wrap_error({error_code, debug_data})})
   end
 
   # Reason is either an error code or `remote_end_stream`
@@ -3343,7 +3357,7 @@ defmodule Mint.HTTP2 do
         conn
 
       {:error, %TransportError{reason: :closed} = error} ->
-        throw({:mint, %{conn | state: :closed}, error})
+        throw({:mint, %{conn | state: :closed, closed_reason: :remote_closed}, error})
 
       {:error, reason} ->
         throw({:mint, conn, reason})

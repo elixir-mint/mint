@@ -1541,6 +1541,126 @@ defmodule Mint.HTTP1Test do
     assert {:error, _conn, %HTTPError{reason: :closed}} = HTTP1.request(conn, "GET", "/", [], nil)
   end
 
+  describe "closed connection" do
+    test "the :closed error says the client closed the connection", %{conn: conn} do
+      {:ok, conn, ref} = HTTP1.request(conn, "POST", "/", [], :stream)
+      assert {:ok, conn} = HTTP1.close(conn)
+
+      assert {:error, conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+      assert %HTTPError{reason: :closed, closed_reason: :client_closed} = error
+      assert Exception.message(error) == "the connection is closed (closed with close/1)"
+
+      assert {:error, _conn, error} = HTTP1.stream_request_body(conn, ref, :eof)
+      assert %HTTPError{reason: :closed, closed_reason: :client_closed} = error
+    end
+
+    test "the :closed error says the server closed the socket", %{conn: conn} do
+      assert {:error, conn, _error, []} = HTTP1.stream(conn, {:tcp_closed, conn.socket})
+
+      assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+      assert %HTTPError{reason: :closed, closed_reason: :remote_closed} = error
+
+      assert Exception.message(error) ==
+               "the connection is closed (the server closed the socket)"
+    end
+
+    test "the :closed error says receiving data failed", %{conn: conn} do
+      assert {:error, conn, _error, []} =
+               HTTP1.stream(conn, {:tcp_error, conn.socket, :etimedout})
+
+      assert {:error, conn, _error, []} = HTTP1.stream(conn, {:tcp_closed, conn.socket})
+
+      assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+      assert %HTTPError{reason: :closed, closed_reason: :recv_failed} = error
+    end
+
+    test "the :closed error says the server closed the socket when sending fails", %{conn: conn} do
+      :ok = :gen_tcp.close(conn.socket)
+
+      assert {:error, conn, %TransportError{reason: :closed}} =
+               HTTP1.request(conn, "GET", "/", [], nil)
+
+      assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+      assert %HTTPError{reason: :closed, closed_reason: :remote_closed} = error
+    end
+
+    test "the :closed error says the server violated the protocol", %{conn: conn} do
+      assert {:error, conn, %HTTPError{reason: {:unexpected_data, "X"}}, []} =
+               HTTP1.stream(conn, {:tcp, conn.socket, "X"})
+
+      assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+      assert %HTTPError{reason: :closed, closed_reason: :protocol_violation} = error
+    end
+
+    for {name, response} <- [
+          {"response line", "HTTP/1.1 200 " <> String.duplicate("x", 50) <> "\r\n"},
+          {"header section", "HTTP/1.1 200 OK\r\nx: " <> String.duplicate("x", 60) <> "\r\n"}
+        ] do
+      test "the :closed error says a #{name} exceeded the limit", %{port: port} do
+        assert {:ok, conn} = HTTP1.connect(:http, "localhost", port, max_header_list_size: 64)
+        {:ok, conn, _ref} = HTTP1.request(conn, "GET", "/", [], nil)
+
+        assert {:error, conn, %HTTPError{}, _responses} =
+                 HTTP1.stream(conn, {:tcp, conn.socket, unquote(response)})
+
+        assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+        assert %HTTPError{reason: :closed, closed_reason: :limit_exceeded} = error
+
+        assert Exception.message(error) ==
+                 "the connection is closed (a response exceeded the :max_header_list_size option)"
+      end
+    end
+
+    test "the :closed error says the server closed the socket after a body read until close",
+         %{conn: conn} do
+      {:ok, conn, ref} = HTTP1.request(conn, "GET", "/", [], nil)
+
+      assert {:ok, conn, [_status, _headers, {:data, ^ref, "BODY"}]} =
+               HTTP1.stream(conn, {:tcp, conn.socket, "HTTP/1.1 200 OK\r\n\r\nBODY"})
+
+      assert {:ok, conn, [{:done, ^ref}]} = HTTP1.stream(conn, {:tcp_closed, conn.socket})
+
+      assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+      assert %HTTPError{reason: :closed, closed_reason: :remote_closed} = error
+    end
+
+    for {name, response} <- [
+          {"response", "HTTP/1.0 200 OK\r\nconnection: keep-alive\r\ntransfer-encoding:\r\n\r\n"},
+          {"1xx response", "HTTP/1.0 103 Early Hints\r\ntransfer-encoding: chunked\r\n\r\n"}
+        ] do
+      test "the :closed error says the server violated the protocol after an HTTP/1.0 #{name} with transfer-encoding",
+           %{conn: conn} do
+        {:ok, conn, _ref} = HTTP1.request(conn, "HEAD", "/", [], nil)
+
+        assert {:ok, conn, _responses} =
+                 HTTP1.stream(conn, {:tcp, conn.socket, unquote(response)})
+
+        assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+        assert %HTTPError{reason: :closed, closed_reason: :protocol_violation} = error
+      end
+    end
+
+    for {name, response} <- [
+          {"connection: close",
+           "HTTP/1.1 200 OK\r\ncontent-length: 1\r\nconnection: close\r\n\r\nX"},
+          {"an HTTP/1.0 response", "HTTP/1.0 200 OK\r\ncontent-length: 1\r\n\r\nX"}
+        ] do
+      test "the :closed error says the server's response closed the connection after #{name}",
+           %{conn: conn} do
+        {:ok, conn, ref} = HTTP1.request(conn, "GET", "/", [], nil)
+
+        assert {:ok, conn, [_status, _headers, {:data, ^ref, "X"}, {:done, ^ref}]} =
+                 HTTP1.stream(conn, {:tcp, conn.socket, unquote(response)})
+
+        assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+        assert %HTTPError{reason: :closed, closed_reason: :server_requested_close} = error
+
+        assert Exception.message(error) ==
+                 "the connection is closed (the server's response didn't keep the connection open)"
+      end
+    end
+  end
+
   test "IPv6 literal hostnames are bracketed in the host header",
        %{port: port, server_ref: server_ref} do
     assert {:ok, conn} = HTTP1.connect(:http, "localhost", port, hostname: "::1")
