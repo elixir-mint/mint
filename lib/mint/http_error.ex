@@ -97,6 +97,7 @@ defmodule Mint.HTTPError do
           | :protocol_violation
           | :server_requested_close
           | :limit_exceeded
+          | atom()
 
   @typedoc """
   Type for the `Mint.HTTPError` exception struct.
