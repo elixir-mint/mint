@@ -1568,6 +1568,8 @@ defmodule Mint.HTTP1Test do
       assert {:error, conn, _error, []} =
                HTTP1.stream(conn, {:tcp_error, conn.socket, :etimedout})
 
+      assert {:error, conn, _error, []} = HTTP1.stream(conn, {:tcp_closed, conn.socket})
+
       assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
       assert %HTTPError{reason: :closed, closed_reason: :recv_failed} = error
     end

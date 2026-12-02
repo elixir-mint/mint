@@ -607,7 +607,7 @@ defmodule Mint.HTTP1 do
     # close it to make sure.
     _ = conn.transport.close(conn.socket)
 
-    conn = %{conn | state: :closed, closed_reason: :recv_failed}
+    conn = %{conn | state: :closed, closed_reason: conn.closed_reason || :recv_failed}
     {:error, conn, error, []}
   end
 
@@ -1276,7 +1276,7 @@ defmodule Mint.HTTP1 do
     end
 
     _ = conn.transport.close(conn.socket)
-    %{conn | state: :closed, closed_reason: closed_reason}
+    %{conn | state: :closed, closed_reason: conn.closed_reason || closed_reason}
   end
 
   # Determines the length of a response body following RFC 9112 6.3. A response

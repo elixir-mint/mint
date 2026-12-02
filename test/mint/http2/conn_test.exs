@@ -111,6 +111,8 @@ defmodule Mint.HTTP2Test do
       assert_http2_error error, {:server_closed_connection, :internal_error, "Some error"}
       refute HTTP2.open?(conn)
 
+      assert {:ok, conn, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+
       assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
       assert_http2_error error, :closed
       assert error.closed_reason == :goaway
@@ -816,6 +818,8 @@ defmodule Mint.HTTP2Test do
       assert {:error, conn, _error, []} =
                HTTP2.stream(conn, {:ssl_error, conn.socket, :etimedout})
 
+      assert {:ok, conn, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+
       assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
       assert_http2_error error, :closed
       assert error.closed_reason == :recv_failed
@@ -831,6 +835,8 @@ defmodule Mint.HTTP2Test do
 
       assert {:error, conn, error} = HTTP2.ping(conn)
       assert_transport_error error, :closed
+
+      assert {:ok, conn, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
 
       assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
       assert_http2_error error, :closed

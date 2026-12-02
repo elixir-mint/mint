@@ -1162,7 +1162,8 @@ defmodule Mint.HTTP2 do
   def stream(%__MODULE__{socket: socket} = conn, {tag, socket, reason})
       when tag in [:tcp_error, :ssl_error] do
     error = conn.transport.wrap_error(reason)
-    {:error, %{conn | state: :closed, closed_reason: :recv_failed}, error, _responses = []}
+    conn = %{conn | state: :closed, closed_reason: conn.closed_reason || :recv_failed}
+    {:error, conn, error, _responses = []}
   end
 
   def stream(%__MODULE__{socket: socket} = conn, {tag, socket})
@@ -1481,7 +1482,7 @@ defmodule Mint.HTTP2 do
   ## Helpers
 
   defp handle_closed(conn) do
-    conn = %{conn | state: :closed, closed_reason: :remote_closed}
+    conn = %{conn | state: :closed, closed_reason: conn.closed_reason || :remote_closed}
 
     if conn.open_client_stream_count > 0 or conn.open_server_stream_count > 0 do
       error = conn.transport.wrap_error(:closed)
