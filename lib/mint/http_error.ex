@@ -53,6 +53,10 @@ defmodule Mint.HTTPError do
         `connection: close` header or an HTTP/1.0 response without keep-alive.
         Only in HTTP/1.
 
+      * `:limit_exceeded` - the client closed the connection because a response
+        line or header section exceeded the `:max_header_list_size` option.
+        Only in HTTP/1.
+
   ## Message representation
 
   If you want to convert an error reason to a human-friendly message (for example
@@ -92,6 +96,7 @@ defmodule Mint.HTTPError do
           | :goaway
           | :protocol_violation
           | :server_requested_close
+          | :limit_exceeded
 
   @typedoc """
   Type for the `Mint.HTTPError` exception struct.
@@ -120,4 +125,7 @@ defmodule Mint.HTTPError do
 
   defp format_closed_reason(:server_requested_close),
     do: "the server's response didn't keep the connection open"
+
+  defp format_closed_reason(:limit_exceeded),
+    do: "a response exceeded the :max_header_list_size option"
 end

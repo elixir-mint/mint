@@ -1592,6 +1592,25 @@ defmodule Mint.HTTP1Test do
       assert %HTTPError{reason: :closed, closed_reason: :protocol_violation} = error
     end
 
+    for {name, response} <- [
+          {"response line", "HTTP/1.1 200 " <> String.duplicate("x", 50) <> "\r\n"},
+          {"header section", "HTTP/1.1 200 OK\r\nx: " <> String.duplicate("x", 60) <> "\r\n"}
+        ] do
+      test "the :closed error says a #{name} exceeded the limit", %{port: port} do
+        assert {:ok, conn} = HTTP1.connect(:http, "localhost", port, max_header_list_size: 64)
+        {:ok, conn, _ref} = HTTP1.request(conn, "GET", "/", [], nil)
+
+        assert {:error, conn, %HTTPError{}, _responses} =
+                 HTTP1.stream(conn, {:tcp, conn.socket, unquote(response)})
+
+        assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+        assert %HTTPError{reason: :closed, closed_reason: :limit_exceeded} = error
+
+        assert Exception.message(error) ==
+                 "the connection is closed (a response exceeded the :max_header_list_size option)"
+      end
+    end
+
     test "the :closed error says the server closed the socket after a body read until close",
          %{conn: conn} do
       {:ok, conn, ref} = HTTP1.request(conn, "GET", "/", [], nil)

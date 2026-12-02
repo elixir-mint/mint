@@ -584,10 +584,18 @@ defmodule Mint.HTTP1 do
         {:ok, conn, Enum.reverse(responses)}
 
       {:error, conn, reason, responses} ->
-        conn = internal_close(conn, :protocol_violation)
+        conn = internal_close(conn, decode_error_closed_reason(reason))
         {:error, conn, reason, Enum.reverse(responses)}
     end
   end
+
+  defp decode_error_closed_reason(%HTTPError{reason: {:max_header_list_size_exceeded, _, _}}),
+    do: :limit_exceeded
+
+  defp decode_error_closed_reason(%HTTPError{reason: {:response_line_too_long, _, _}}),
+    do: :limit_exceeded
+
+  defp decode_error_closed_reason(_error), do: :protocol_violation
 
   defp handle_close(%__MODULE__{request: %{body: :until_closed} = request} = conn) do
     conn = pop_request(conn)
