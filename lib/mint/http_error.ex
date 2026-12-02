@@ -33,8 +33,7 @@ defmodule Mint.HTTPError do
           unexpected responses (`responses`).
 
     * `:closed_reason` - why the connection was closed, when `:reason` is `:closed`
-      and the connection knows it. It's `nil` otherwise. Currently only set by
-      `Mint.HTTP2`. Can be one of:
+      and the connection knows it. It's `nil` otherwise. Can be one of:
 
       * `:client_closed` - the connection was closed with `Mint.HTTP.close/1`.
 
@@ -46,8 +45,13 @@ defmodule Mint.HTTPError do
 
       * `:goaway` - the server sent a GOAWAY frame during the HTTP/2 handshake.
 
-      * `:invalid_frame` - the client closed the connection because the server sent
-        a frame that violates the HTTP/2 protocol.
+      * `:protocol_violation` - the client closed the connection because the server
+        sent data that violates the HTTP protocol.
+
+      * `:server_requested_close` - the client closed the connection after a response
+        that doesn't keep the connection open, such as a response with a
+        `connection: close` header or an HTTP/1.0 response without keep-alive.
+        Only in HTTP/1.
 
   ## Message representation
 
@@ -86,7 +90,8 @@ defmodule Mint.HTTPError do
           | :recv_failed
           | :send_failed
           | :goaway
-          | :invalid_frame
+          | :protocol_violation
+          | :server_requested_close
 
   @typedoc """
   Type for the `Mint.HTTPError` exception struct.
@@ -110,6 +115,9 @@ defmodule Mint.HTTPError do
   defp format_closed_reason(:send_failed), do: "sending data failed"
   defp format_closed_reason(:goaway), do: "the server sent a GOAWAY frame during the handshake"
 
-  defp format_closed_reason(:invalid_frame),
-    do: "the server sent a frame that violates the HTTP/2 protocol"
+  defp format_closed_reason(:protocol_violation),
+    do: "the server sent data that violates the HTTP protocol"
+
+  defp format_closed_reason(:server_requested_close),
+    do: "the server's response didn't keep the connection open"
 end

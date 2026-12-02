@@ -38,7 +38,8 @@ defmodule Mint.HTTP1 do
   The values can be:
 
     * `:closed` - when you try to make a request or stream a body chunk but the connection
-      is closed.
+      is closed. The `:closed_reason` field of the `Mint.HTTPError` tells why the
+      connection was closed.
 
     * `:request_body_is_streaming` - when you call `request/5` to send a new
       request but another request is already streaming.
@@ -127,6 +128,8 @@ defmodule Mint.HTTP1 do
     :skip_target_validation,
     :max_header_list_size,
     :stream_headers,
+    # Why the connection was closed, see Mint.HTTPError.closed_reason().
+    :closed_reason,
     requests: :queue.new(),
     state: :closed,
     buffer: "",
@@ -305,7 +308,7 @@ defmodule Mint.HTTP1 do
   def close(conn)
 
   def close(%__MODULE__{state: :open} = conn) do
-    conn = internal_close(conn)
+    conn = internal_close(conn, :client_closed)
     {:ok, conn}
   end
 
@@ -344,7 +347,7 @@ defmodule Mint.HTTP1 do
   def request(conn, method, path, headers, body)
 
   def request(%__MODULE__{state: :closed} = conn, _method, _path, _headers, _body) do
-    {:error, conn, wrap_error(:closed)}
+    {:error, conn, %HTTPError{wrap_error(:closed) | closed_reason: conn.closed_reason}}
   end
 
   def request(%__MODULE__{streaming_request: %{}} = conn, _method, _path, _headers, _body) do
@@ -386,7 +389,7 @@ defmodule Mint.HTTP1 do
       {:ok, conn, request_ref}
     else
       {:error, %TransportError{reason: :closed} = error} ->
-        conn = internal_close(conn)
+        conn = internal_close(conn, :send_failed)
         {:error, conn, error}
 
       {:error, %error_module{} = error} when error_module in [HTTPError, TransportError] ->
@@ -429,7 +432,7 @@ defmodule Mint.HTTP1 do
         ) ::
           {:ok, t()} | {:error, t(), Types.error()}
   def stream_request_body(%__MODULE__{state: :closed} = conn, _request_ref, _chunk) do
-    {:error, conn, wrap_error(:closed)}
+    {:error, conn, %HTTPError{wrap_error(:closed) | closed_reason: conn.closed_reason}}
   end
 
   def stream_request_body(
@@ -458,7 +461,7 @@ defmodule Mint.HTTP1 do
         {:ok, conn}
 
       {:error, %TransportError{reason: :closed} = error} ->
-        conn = internal_close(conn)
+        conn = internal_close(conn, :send_failed)
         {:error, conn, error}
 
       {:error, error} ->
@@ -483,7 +486,7 @@ defmodule Mint.HTTP1 do
         {:ok, conn}
 
       {:error, %TransportError{reason: :closed} = error} ->
-        conn = internal_close(conn)
+        conn = internal_close(conn, :send_failed)
         {:error, conn, error}
 
       {:error, error} ->
@@ -542,8 +545,11 @@ defmodule Mint.HTTP1 do
       {:ok, %{mode: mode, state: state} = conn, responses}
       when mode == :active and state != :closed ->
         case transport.setopts(socket, active: :once) do
-          :ok -> {:ok, conn, responses}
-          {:error, reason} -> {:error, put_in(conn.state, :closed), reason, responses}
+          :ok ->
+            {:ok, conn, responses}
+
+          {:error, reason} ->
+            {:error, %{conn | state: :closed, closed_reason: :recv_failed}, reason, responses}
         end
 
       other ->
@@ -566,7 +572,7 @@ defmodule Mint.HTTP1 do
   end
 
   defp handle_data(%__MODULE__{request: nil} = conn, data) do
-    conn = internal_close(conn)
+    conn = internal_close(conn, :protocol_violation)
     {:error, conn, wrap_error({:unexpected_data, data}), []}
   end
 
@@ -578,7 +584,7 @@ defmodule Mint.HTTP1 do
         {:ok, conn, Enum.reverse(responses)}
 
       {:error, conn, reason, responses} ->
-        conn = internal_close(conn)
+        conn = internal_close(conn, :protocol_violation)
         {:error, conn, reason, Enum.reverse(responses)}
     end
   end
@@ -586,12 +592,13 @@ defmodule Mint.HTTP1 do
   defp handle_close(%__MODULE__{request: %{body: :until_closed} = request} = conn) do
     conn = pop_request(conn)
     responses = [{:done, request.ref}]
-    {conn, responses} = close_after_response(conn, responses, queued_request_error(conn, request))
+    error = queued_request_error(conn, request)
+    {conn, responses} = close_after_response(conn, responses, error, :remote_closed)
     {:ok, conn, Enum.reverse(responses)}
   end
 
   defp handle_close(conn) do
-    conn = conn |> internal_close() |> pop_request()
+    conn = conn |> internal_close(:remote_closed) |> pop_request()
     {:error, conn, conn.transport.wrap_error(:closed), []}
   end
 
@@ -600,7 +607,7 @@ defmodule Mint.HTTP1 do
     # close it to make sure.
     _ = conn.transport.close(conn.socket)
 
-    conn = put_in(conn.state, :closed)
+    conn = %{conn | state: :closed, closed_reason: :recv_failed}
     {:error, conn, error, []}
   end
 
@@ -871,7 +878,8 @@ defmodule Mint.HTTP1 do
   # final response, and the current request fails along with the queued ones.
   defp decode_body(:informational, %{request: request} = conn, _data, _request_ref, responses)
        when request.version < {1, 1} and request.transfer_encoding != nil do
-    {conn, responses} = close_after_response(conn, responses, conn.transport.wrap_error(:closed))
+    error = conn.transport.wrap_error(:closed)
+    {conn, responses} = close_after_response(conn, responses, error, :protocol_violation)
     {:ok, conn, responses}
   end
 
@@ -1184,7 +1192,8 @@ defmodule Mint.HTTP1 do
 
     cond do
       "close" in request.connection ->
-        close_after_response(conn, responses, queued_request_error(conn, request))
+        error = queued_request_error(conn, request)
+        close_after_response(conn, responses, error, :server_requested_close)
 
       request.version >= {1, 1} ->
         {conn, responses}
@@ -1194,8 +1203,13 @@ defmodule Mint.HTTP1 do
       "keep-alive" in request.connection and request.transfer_encoding == nil ->
         {conn, responses}
 
+      request.transfer_encoding != nil ->
+        error = queued_request_error(conn, request)
+        close_after_response(conn, responses, error, :protocol_violation)
+
       true ->
-        close_after_response(conn, responses, queued_request_error(conn, request))
+        error = queued_request_error(conn, request)
+        close_after_response(conn, responses, error, :server_requested_close)
     end
   end
 
@@ -1212,9 +1226,9 @@ defmodule Mint.HTTP1 do
 
   # Requests pipelined behind a response that closes the connection never get a
   # response of their own.
-  defp close_after_response(conn, responses, error) do
+  defp close_after_response(conn, responses, error, closed_reason) do
     {conn, responses} = fail_requests(conn, responses, error)
-    {internal_close(conn), responses}
+    {internal_close(conn, closed_reason), responses}
   end
 
   # Returns an error response with the given error for the current request and
@@ -1256,13 +1270,13 @@ defmodule Mint.HTTP1 do
     %{conn | requests: requests}
   end
 
-  defp internal_close(conn) do
+  defp internal_close(conn, closed_reason) do
     if conn.buffer != "" do
       log(conn, :debug, ["Connection closed with data left in the buffer: ", inspect(conn.buffer)])
     end
 
     _ = conn.transport.close(conn.socket)
-    %{conn | state: :closed}
+    %{conn | state: :closed, closed_reason: closed_reason}
   end
 
   # Determines the length of a response body following RFC 9112 6.3. A response

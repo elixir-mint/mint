@@ -3270,7 +3270,7 @@ defmodule Mint.HTTP2 do
     _ = conn.transport.send(conn.socket, Frame.encode(frame))
     _ = conn.transport.close(conn.socket)
 
-    conn = %{conn | state: :closed, closed_reason: :invalid_frame}
+    conn = %{conn | state: :closed, closed_reason: :protocol_violation}
     throw({:mint, conn, wrap_error({error_code, debug_data})})
   end
 

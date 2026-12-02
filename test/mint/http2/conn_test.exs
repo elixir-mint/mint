@@ -837,7 +837,7 @@ defmodule Mint.HTTP2Test do
       assert error.closed_reason == :send_failed
     end
 
-    test "the :closed error says the server sent an invalid frame", %{conn: conn} do
+    test "the :closed error says the server violated the protocol", %{conn: conn} do
       max_window_increment = 2_147_483_647
 
       assert {:error, conn, _error, []} =
@@ -849,7 +849,7 @@ defmodule Mint.HTTP2Test do
 
       assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
       assert_http2_error error, :closed
-      assert error.closed_reason == :invalid_frame
+      assert error.closed_reason == :protocol_violation
     end
 
     test "close/1 properly closes socket on active connection", %{conn: conn} do
