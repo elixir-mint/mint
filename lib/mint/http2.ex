@@ -3248,7 +3248,7 @@ defmodule Mint.HTTP2 do
         "header block fragments exceed #{max_block_size} bytes, the bound for " <>
           "SETTINGS_MAX_HEADER_LIST_SIZE of #{max_size} bytes"
 
-      send_connection_error!(conn, :protocol_error, debug_data)
+      send_connection_error!(conn, :protocol_error, debug_data, :limit_exceeded)
     else
       conn
     end
@@ -3256,7 +3256,12 @@ defmodule Mint.HTTP2 do
 
   ## General helpers
 
+  @spec send_connection_error!(t(), atom(), String.t()) :: no_return()
   defp send_connection_error!(conn, error_code, debug_data) do
+    send_connection_error!(conn, error_code, debug_data, :protocol_violation)
+  end
+
+  defp send_connection_error!(conn, error_code, debug_data, closed_reason) do
     frame =
       goaway(
         stream_id: 0,
@@ -3271,7 +3276,7 @@ defmodule Mint.HTTP2 do
     _ = conn.transport.send(conn.socket, Frame.encode(frame))
     _ = conn.transport.close(conn.socket)
 
-    conn = %{conn | state: :closed, closed_reason: :protocol_violation}
+    conn = %{conn | state: :closed, closed_reason: closed_reason}
     throw({:mint, conn, wrap_error({error_code, debug_data})})
   end
 

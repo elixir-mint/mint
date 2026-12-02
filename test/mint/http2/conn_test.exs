@@ -1191,6 +1191,10 @@ defmodule Mint.HTTP2Test do
       assert_recv_frames [goaway(error_code: :protocol_error)]
 
       refute HTTP2.open?(conn)
+
+      assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :limit_exceeded
     end
 
     @tag connect_options: [client_settings: [max_header_list_size: 1_000]]

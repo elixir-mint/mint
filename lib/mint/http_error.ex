@@ -54,8 +54,9 @@ defmodule Mint.HTTPError do
         Only in HTTP/1.
 
       * `:limit_exceeded` - the client closed the connection because a response
-        line or header section exceeded the `:max_header_list_size` option.
-        Only in HTTP/1.
+        went over a limit set by `:max_header_list_size`. In HTTP/1, a response line
+        or header section exceeded the option. In HTTP/2, buffered header block
+        fragments exceeded the bound derived from the client setting.
 
   ## Message representation
 
