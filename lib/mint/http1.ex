@@ -389,7 +389,7 @@ defmodule Mint.HTTP1 do
       {:ok, conn, request_ref}
     else
       {:error, %TransportError{reason: :closed} = error} ->
-        conn = internal_close(conn, :send_failed)
+        conn = internal_close(conn, :remote_closed)
         {:error, conn, error}
 
       {:error, %error_module{} = error} when error_module in [HTTPError, TransportError] ->
@@ -461,7 +461,7 @@ defmodule Mint.HTTP1 do
         {:ok, conn}
 
       {:error, %TransportError{reason: :closed} = error} ->
-        conn = internal_close(conn, :send_failed)
+        conn = internal_close(conn, :remote_closed)
         {:error, conn, error}
 
       {:error, error} ->
@@ -486,7 +486,7 @@ defmodule Mint.HTTP1 do
         {:ok, conn}
 
       {:error, %TransportError{reason: :closed} = error} ->
-        conn = internal_close(conn, :send_failed)
+        conn = internal_close(conn, :remote_closed)
         {:error, conn, error}
 
       {:error, error} ->

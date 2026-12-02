@@ -37,11 +37,10 @@ defmodule Mint.HTTPError do
 
       * `:client_closed` - the connection was closed with `Mint.HTTP.close/1`.
 
-      * `:remote_closed` - the server closed the socket.
+      * `:remote_closed` - the server closed the socket. Mint finds this out when
+        receiving or when sending data.
 
       * `:recv_failed` - receiving data from the socket failed.
-
-      * `:send_failed` - sending data to the socket failed because it was closed.
 
       * `:goaway` - the server sent a GOAWAY frame during the HTTP/2 handshake.
 
@@ -93,7 +92,6 @@ defmodule Mint.HTTPError do
           :client_closed
           | :remote_closed
           | :recv_failed
-          | :send_failed
           | :goaway
           | :protocol_violation
           | :server_requested_close
@@ -119,7 +117,6 @@ defmodule Mint.HTTPError do
   defp format_closed_reason(:client_closed), do: "closed with close/1"
   defp format_closed_reason(:remote_closed), do: "the server closed the socket"
   defp format_closed_reason(:recv_failed), do: "receiving data failed"
-  defp format_closed_reason(:send_failed), do: "sending data failed"
   defp format_closed_reason(:goaway), do: "the server sent a GOAWAY frame during the handshake"
 
   defp format_closed_reason(:protocol_violation),

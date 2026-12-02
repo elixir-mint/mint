@@ -1574,14 +1574,14 @@ defmodule Mint.HTTP1Test do
       assert %HTTPError{reason: :closed, closed_reason: :recv_failed} = error
     end
 
-    test "the :closed error says sending data failed", %{conn: conn} do
+    test "the :closed error says the server closed the socket when sending fails", %{conn: conn} do
       :ok = :gen_tcp.close(conn.socket)
 
       assert {:error, conn, %TransportError{reason: :closed}} =
                HTTP1.request(conn, "GET", "/", [], nil)
 
       assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
-      assert %HTTPError{reason: :closed, closed_reason: :send_failed} = error
+      assert %HTTPError{reason: :closed, closed_reason: :remote_closed} = error
     end
 
     test "the :closed error says the server violated the protocol", %{conn: conn} do

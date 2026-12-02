@@ -3357,7 +3357,7 @@ defmodule Mint.HTTP2 do
         conn
 
       {:error, %TransportError{reason: :closed} = error} ->
-        throw({:mint, %{conn | state: :closed, closed_reason: :send_failed}, error})
+        throw({:mint, %{conn | state: :closed, closed_reason: :remote_closed}, error})
 
       {:error, reason} ->
         throw({:mint, conn, reason})

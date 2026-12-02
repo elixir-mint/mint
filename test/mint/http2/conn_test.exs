@@ -826,7 +826,7 @@ defmodule Mint.HTTP2Test do
     end
 
     @tag :with_transport_mock
-    test "the :closed error says sending data failed", %{conn: conn} do
+    test "the :closed error says the server closed the socket when sending fails", %{conn: conn} do
       stub_with(TransportMock, Transport.SSL)
 
       expect(TransportMock, :send, fn _socket, _data ->
@@ -840,7 +840,7 @@ defmodule Mint.HTTP2Test do
 
       assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
       assert_http2_error error, :closed
-      assert error.closed_reason == :send_failed
+      assert error.closed_reason == :remote_closed
     end
 
     test "the :closed error says the server violated the protocol", %{conn: conn} do
