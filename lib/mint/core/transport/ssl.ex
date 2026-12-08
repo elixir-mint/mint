@@ -626,15 +626,27 @@ defmodule Mint.Core.Transport.SSL do
     end
   end
 
+  # The cache entry is checked against the file's mtime and size so that a
+  # file that is rewritten in place is read again.
   defp get_cacertfile(path) do
-    case :persistent_term.get({:mint, {:cacertfile, path}}, :error) do
-      {:ok, cacerts} ->
+    key = {:mint, {:cacertfile, path}}
+
+    case {File.stat(path), :persistent_term.get(key, :error)} do
+      {{:ok, %File.Stat{mtime: mtime, size: size}}, {:ok, {mtime, size}, cacerts}} ->
         cacerts
 
-      :error ->
+      {{:ok, %File.Stat{mtime: mtime, size: size}}, _cached} ->
         cacerts = decode_cacertfile(path)
-        :persistent_term.put({:mint, {:cacertfile, path}}, {:ok, cacerts})
+        :persistent_term.put(key, {:ok, {mtime, size}, cacerts})
         cacerts
+
+      # A cached file that is briefly missing, for example while it's being
+      # replaced, keeps its certificates until it's back.
+      {{:error, _reason}, {:ok, _stat, cacerts}} ->
+        cacerts
+
+      {{:error, _reason}, :error} ->
+        decode_cacertfile(path)
     end
   end
 
