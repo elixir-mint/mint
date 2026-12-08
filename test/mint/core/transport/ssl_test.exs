@@ -15,20 +15,28 @@ defmodule Mint.Core.Transport.SSLTest do
       {:ok, %{default_ciphers: default_ciphers}}
     end
 
+    test "ECDHE with AES GCM", %{default_ciphers: default_ciphers} do
+      assert :ssl.str_to_suite(~c"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256") in default_ciphers
+      assert :ssl.str_to_suite(~c"TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384") in default_ciphers
+    end
+
     test "no RSA key exchange", %{default_ciphers: default_ciphers} do
-      # E.g. TLS_RSA_WITH_AES_256_GCM_SHA384 (old and new OTP variants)
-      refute {:rsa, :aes_256_gcm, :aead, :sha384} in default_ciphers
-      refute {:rsa, :aes_256_gcm, :null, :sha384} in default_ciphers
+      refute :ssl.str_to_suite(~c"TLS_RSA_WITH_AES_128_CBC_SHA") in default_ciphers
+      refute Enum.any?(default_ciphers, &(&1.key_exchange == :rsa))
     end
 
     test "no AES CBC", %{default_ciphers: default_ciphers} do
-      # E.g. TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA
-      refute {:ecdhe_rsa, :aes_256_cbc, :sha} in default_ciphers
+      refute :ssl.str_to_suite(~c"TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA") in default_ciphers
+      refute Enum.any?(default_ciphers, &(&1.cipher in [:aes_128_cbc, :aes_256_cbc]))
     end
 
     test "no 3DES", %{default_ciphers: default_ciphers} do
-      # E.g. TLS_ECDH_RSA_WITH_3DES_EDE_CBC_SHA
-      refute {:ecdhe_rsa, :"3des_ede_cbc", :sha} in default_ciphers
+      refute :ssl.str_to_suite(~c"TLS_RSA_WITH_3DES_EDE_CBC_SHA") in default_ciphers
+      refute Enum.any?(default_ciphers, &(&1.cipher == :"3des_ede_cbc"))
+    end
+
+    test "only AEAD ciphers", %{default_ciphers: default_ciphers} do
+      assert Enum.all?(default_ciphers, &(&1.mac == :aead))
     end
   end
 

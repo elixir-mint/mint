@@ -168,15 +168,15 @@ defmodule Mint.Core.Transport.SSL do
                      {:ecdh_anon, :"3des_ede_cbc", :sha},
                      {:ecdh_anon, :aes_128_cbc, :sha},
                      {:ecdh_anon, :aes_256_cbc, :sha},
-                     {:srp_sha, :"3des_ede_cbc", :sha},
-                     {:srp_sha_rsa, :"3des_ede_cbc", :sha},
-                     {:srp_sha_dss, :"3des_ede_cbc", :sha},
-                     {:srp_sha, :aes_128_cbc, :sha},
-                     {:srp_sha_rsa, :aes_128_cbc, :sha},
-                     {:srp_sha_dss, :aes_128_cbc, :sha},
-                     {:srp_sha, :aes_256_cbc, :sha},
-                     {:srp_sha_rsa, :aes_256_cbc, :sha},
-                     {:srp_sha_dss, :aes_256_cbc, :sha},
+                     {:srp_anon, :"3des_ede_cbc", :sha},
+                     {:srp_rsa, :"3des_ede_cbc", :sha},
+                     {:srp_dss, :"3des_ede_cbc", :sha},
+                     {:srp_anon, :aes_128_cbc, :sha},
+                     {:srp_rsa, :aes_128_cbc, :sha},
+                     {:srp_dss, :aes_128_cbc, :sha},
+                     {:srp_anon, :aes_256_cbc, :sha},
+                     {:srp_rsa, :aes_256_cbc, :sha},
+                     {:srp_dss, :aes_256_cbc, :sha},
                      {:ecdhe_ecdsa, :aes_128_cbc, :sha256},
                      {:ecdhe_ecdsa, :aes_256_cbc, :sha384},
                      {:ecdh_ecdsa, :aes_128_cbc, :sha256},
@@ -722,8 +722,11 @@ defmodule Mint.Core.Transport.SSL do
     datetime
   end
 
-  defp blocked_cipher?(%{cipher: cipher, key_exchange: kex, prf: prf}),
+  defp blocked_cipher?(%{cipher: cipher, key_exchange: kex, mac: :aead, prf: prf}),
     do: blocked_cipher?({kex, cipher, prf})
+
+  defp blocked_cipher?(%{cipher: cipher, key_exchange: kex, mac: mac}),
+    do: blocked_cipher?({kex, cipher, mac})
 
   defp blocked_cipher?({kex, cipher, _mac, prf}), do: blocked_cipher?({kex, cipher, prf})
   defp blocked_cipher?({_kex, _cipher, _prf} = suite), do: suite in @blocked_ciphers
