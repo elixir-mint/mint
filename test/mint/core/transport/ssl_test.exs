@@ -295,6 +295,59 @@ defmodule Mint.Core.Transport.SSLTest do
                "for #{inspect(address)} with #{inspect(opts)}"
       end
     end
+
+    @tag :capture_log
+    test "reads a :cacertfile again after it is rewritten" do
+      trusted = Mint.TestCertificates.pkix_test_chain()
+      other = Mint.TestCertificates.pkix_test_chain()
+      {:ok, port} = Mint.TLSTestServer.start(trusted.server_config)
+
+      cacertfile =
+        Path.join(System.tmp_dir!(), "mint_ssl_test_#{System.unique_integer([:positive])}.pem")
+
+      on_exit(fn -> File.rm(cacertfile) end)
+      opts = [active: false, cacertfile: cacertfile, log_alert: false, reuse_sessions: false]
+
+      write_pem_file!(cacertfile, trusted.client_config[:cacerts])
+      assert {:ok, socket} = SSL.connect("localhost", port, opts)
+      :ok = SSL.close(socket)
+
+      # The new file holds more certificates, so its size differs from the old
+      # one even when both writes happen within the same second.
+      write_pem_file!(cacertfile, other.client_config[:cacerts] ++ other.server_config[:cacerts])
+      :ssl.clear_pem_cache()
+
+      assert {:error, %Mint.TransportError{reason: reason}} = SSL.connect("localhost", port, opts)
+      assert match?({:tls_alert, {:unknown_ca, _}}, reason)
+    end
+
+    @tag :capture_log
+    test "keeps using a cached :cacertfile while the file is missing" do
+      chain = Mint.TestCertificates.pkix_test_chain()
+      {:ok, port} = Mint.TLSTestServer.start(chain.server_config)
+
+      cacertfile =
+        Path.join(System.tmp_dir!(), "mint_ssl_test_#{System.unique_integer([:positive])}.pem")
+
+      on_exit(fn -> File.rm(cacertfile) end)
+      opts = [active: false, cacertfile: cacertfile, log_alert: false, reuse_sessions: false]
+
+      write_pem_file!(cacertfile, chain.client_config[:cacerts])
+      assert {:ok, socket} = SSL.connect("localhost", port, opts)
+      :ok = SSL.close(socket)
+
+      File.rm!(cacertfile)
+
+      assert {:ok, socket} = SSL.connect("localhost", port, opts)
+      :ok = SSL.close(socket)
+    end
+  end
+
+  defp write_pem_file!(path, ders) do
+    File.write!(
+      path,
+      :public_key.pem_encode(for der <- ders, do: {:Certificate, der, :not_encrypted})
+    )
   end
 
   defp closed_port(family, ip) do
