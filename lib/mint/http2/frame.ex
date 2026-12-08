@@ -43,6 +43,8 @@ defmodule Mint.HTTP2.Frame do
     end
   end
 
+  def inspect(frame) when is_record(frame, :unknown), do: "UNKNOWN"
+
   ## Flag handling
 
   @flags %{

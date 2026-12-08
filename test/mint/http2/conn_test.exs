@@ -5412,6 +5412,25 @@ defmodule Mint.HTTP2Test do
       assert log =~
                "Received frame: PING[stream_id: 0, flags: 0, opaque_data: <<1, 2, 3, 4, 5, 6, 7, 8>>]"
     end
+
+    test "logs debug messages for inbound frames of unknown type", %{conn: conn} do
+      previous_level = Logger.level()
+      on_exit(fn -> Logger.configure(level: previous_level) end)
+
+      Logger.configure(level: :debug)
+
+      frame = HTTP2.Frame.encode_raw(0x0C, 0, 0, <<0, 3, "foo">>)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %HTTP2{} = conn, []} =
+                   HTTP2.stream(conn, {:ssl, conn.socket, IO.iodata_to_binary(frame)})
+
+          assert HTTP2.open?(conn)
+        end)
+
+      assert log =~ "Received frame: UNKNOWN"
+    end
   end
 
   defp fill_server_header_table(conn) do
