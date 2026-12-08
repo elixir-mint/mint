@@ -4498,6 +4498,31 @@ defmodule Mint.HTTP2Test do
       assert HTTP2.open?(conn)
     end
 
+    @tag server_settings: [header_table_size: 65_536]
+    test "the encode table uses at most 4096 bytes when the server allows more",
+         %{conn: conn} do
+      server = Process.get(@server_pdict_key)
+      Process.put(@server_pdict_key, %{server | decode_table: HPAX.new(65_536)})
+
+      # Each header takes 49 bytes in the table, so the 100 headers take 4_900 bytes.
+      headers = for i <- 100..199, do: {"x-header-#{i}", "value"}
+
+      assert {:ok, conn, _ref} = HTTP2.request(conn, "GET", "/", headers, nil)
+      assert_recv_frames [headers(hbf: hbf)]
+
+      # The block starts with a dynamic table size update to 4096.
+      assert <<0x3F, 0xE1, 0x1F, _rest::binary>> = hbf
+
+      decoded_headers = server_decode_headers(hbf)
+      assert Enum.take(decoded_headers, -100) == headers
+
+      server = Process.get(@server_pdict_key)
+      assert server.decode_table.max_table_size == 4096
+      assert server.decode_table.size <= 4096
+
+      assert HTTP2.open?(conn)
+    end
+
     @tag connect_options: [
            receive_window_update_threshold: 8,
            client_settings: [initial_window_size: 16]
