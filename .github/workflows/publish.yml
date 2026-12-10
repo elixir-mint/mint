@@ -2,23 +2,30 @@ name: Publish
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
 
 permissions:
   contents: read
+
+# Two pushes in a row would otherwise both try to release the version
+concurrency:
+  group: publish
 
 jobs:
   publish:
     name: Publish
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # The GitHub environment that mint's workload identity on hex.pm names
     environment: release
     permissions:
-      contents: read
+      contents: write # create the version tag and the GitHub release
       id-token: write # the OIDC token mix hex.publish exchanges with Workload Identity
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Install OTP and Elixir
         uses: erlef/setup-beam@v1
@@ -26,9 +33,8 @@ jobs:
           otp-version: "29.0"
           elixir-version: "1.20"
 
-      # Authenticates with the package's workload identity on hex.pm
+      # Publishes the version in mix.exs to Hex with the package's workload
+      # identity, tags it and creates the GitHub release with the version's
+      # CHANGELOG.md section, each when it's missing
       # https://hex.pm/docs/workload-identity
-      - name: Publish
-        run: |
-          mix deps.get
-          mix hex.publish --yes
+      - uses: hexpm/release-action@5d8fc8067d9fcfa24516c0e051dbc170ac435fbd # v1.0.0
