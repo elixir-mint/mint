@@ -1226,6 +1226,21 @@ defmodule Mint.HTTP2Test do
       assert error.closed_reason == :remote_closed
     end
 
+    @tag :with_transport_mock
+    test "the socket is closed when a PING finds it closed", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:error, %HTTP2{} = conn, error} = HTTP2.ping(conn)
+      assert_transport_error error, :closed
+
+      refute HTTP2.open?(conn)
+      assert {:error, :closed} = conn |> HTTP2.get_socket() |> :ssl.connection_information()
+    end
+
     test "the :closed error says the server violated the protocol", %{conn: conn} do
       max_window_increment = 2_147_483_647
 

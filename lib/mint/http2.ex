@@ -1499,7 +1499,6 @@ defmodule Mint.HTTP2 do
   ## Helpers
 
   defp keep_closed_state(conn, %__MODULE__{state: :closed} = failed_conn) do
-    _ = conn.transport.close(conn.socket)
     %{conn | state: :closed, closed_reason: failed_conn.closed_reason}
   end
 
@@ -3452,6 +3451,7 @@ defmodule Mint.HTTP2 do
         conn
 
       {:error, %TransportError{reason: :closed} = error} ->
+        _ = transport.close(socket)
         throw({:mint, %{conn | state: :closed, closed_reason: :remote_closed}, error})
 
       {:error, reason} ->
