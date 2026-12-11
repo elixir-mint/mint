@@ -20,6 +20,16 @@ defmodule Mint.Core.Util do
 
   def address_family(_address), do: :hostname
 
+  # :gen_tcp requires :inet_backend to be the first option, so the address
+  # family goes after it.
+  @spec put_address_family(keyword(), :inet | :inet6) :: list()
+  def put_address_family(opts, family) do
+    case List.keytake(opts, :inet_backend, 0) do
+      {backend, opts} -> [backend, family | opts]
+      nil -> [family | opts]
+    end
+  end
+
   @spec hostname(keyword(), Types.address()) :: String.t()
   def hostname(opts, address) when is_list(opts) do
     case Keyword.fetch(opts, :hostname) do

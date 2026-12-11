@@ -310,6 +310,21 @@ defmodule Mint.Core.Transport.SSLTest do
       end
     end
 
+    # Before OTP 29, :ssl puts other socket options before :inet_backend, which
+    # :gen_tcp rejects.
+    @tag skip: System.otp_release() < "29" && ":ssl reorders :inet_backend before OTP 29"
+    test "connects to IP literals with the socket backend" do
+      port = closed_port(:inet, {127, 0, 0, 1})
+
+      assert {:error, %Mint.TransportError{reason: :econnrefused}} =
+               SSL.connect("127.0.0.1", port,
+                 inet_backend: :socket,
+                 active: false,
+                 timeout: 1000,
+                 verify: :verify_none
+               )
+    end
+
     @tag :capture_log
     test "reads a :cacertfile again after it is rewritten" do
       trusted = Mint.TestCertificates.pkix_test_chain()

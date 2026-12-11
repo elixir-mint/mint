@@ -31,7 +31,14 @@ defmodule Mint.Core.Transport.TCP do
       # IP literals can only be reached over their own family, so
       # connect once with it and ignore :inet6/:inet4.
       family when family in [:inet, :inet6] ->
-        wrap_err(:gen_tcp.connect(address, port, [family | opts], timeout))
+        wrap_err(
+          :gen_tcp.connect(
+            address,
+            port,
+            Mint.Core.Util.put_address_family(opts, family),
+            timeout
+          )
+        )
 
       :hostname when inet6? ->
         # Try inet6 first, then fall back to the defaults provided by
