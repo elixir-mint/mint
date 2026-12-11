@@ -33,6 +33,10 @@ defmodule Mint.HttpBin do
     get_env_port("SQUID_HTTPS_PORT", 8890)
   end
 
+  def socks5_proxy_port() do
+    get_env_port("SOCKS5_PROXY_PORT", 8891)
+  end
+
   def https_transport_opts() do
     [cacertfile: "caddy_storage/pki/authorities/local/root.crt"]
   end

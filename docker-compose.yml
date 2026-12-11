@@ -18,6 +18,14 @@ services:
       # be reachable from other hosts while the test suite runs.
       - "127.0.0.1:${SQUID_HTTPS_PORT:-8890}:3129"
 
+  socks5-proxy:
+    build: ./test/docker/dante
+    ports:
+      # Bound to loopback: this is an open proxy for clients that don't
+      # authenticate, it must not be reachable from other hosts while the test
+      # suite runs.
+      - "127.0.0.1:${SOCKS5_PROXY_PORT:-8891}:1080"
+
   httpbin:
     image: docker.io/kennethreitz/httpbin:latest
     platform: linux/amd64

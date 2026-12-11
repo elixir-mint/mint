@@ -22,7 +22,7 @@ defmodule Mint.HTTPError do
         more information.
 
       * `{:proxy, reason}`, which is used when an HTTP error happens when connecting
-        to a tunnel proxy. `reason` can be:
+        to a tunnel proxy or a SOCKS5 proxy. `reason` can be:
 
         * `:tunnel_timeout` - when the tunnel times out.
 
@@ -31,6 +31,28 @@ defmodule Mint.HTTPError do
 
         * `{:unexpected_trailing_responses, responses}` - when the proxy returns
           unexpected responses (`responses`).
+
+        * `{:socks5, socks5_reason}` - when a SOCKS5 proxy fails to open the
+          connection to the host. `socks5_reason` can be:
+
+          * `:no_acceptable_auth_method` - the proxy accepts none of the
+            authentication methods Mint offered.
+
+          * `:auth_failed` - the proxy rejected the username and password.
+
+          * `:hostname_too_long` - the hostname is longer than the 255 bytes
+            SOCKS5 allows.
+
+          * `:general_failure`, `:connection_not_allowed`, `:network_unreachable`,
+            `:host_unreachable`, `:connection_refused`, `:ttl_expired`,
+            `:command_not_supported`, or `:address_type_not_supported` - the
+            proxy replied with that error code (RFC 1928, section 6).
+
+          * `{:unknown_reply, code}` - the proxy replied with an error code that
+            RFC 1928 doesn't define.
+
+          * `{:unexpected_response, data}` - the proxy sent data that isn't valid
+            SOCKS5.
 
     * `:closed_reason` - why the connection was closed, when `:reason` is `:closed`
       and the connection knows it. It's `nil` otherwise. Can be one of:
@@ -76,7 +98,27 @@ defmodule Mint.HTTPError do
            | HTTP2.error_reason()
            | :tunnel_timeout
            | {:unexpected_status, non_neg_integer()}
-           | {:unexpected_trailing_responses, list()}}
+           | {:unexpected_trailing_responses, list()}
+           | {:socks5, socks5_reason()}}
+
+  @typedoc """
+  The reason of a SOCKS5 proxy error. See the `:reason` field.
+  """
+  @typedoc since: "1.12.0"
+  @type socks5_reason() ::
+          :no_acceptable_auth_method
+          | :auth_failed
+          | :hostname_too_long
+          | :general_failure
+          | :connection_not_allowed
+          | :network_unreachable
+          | :host_unreachable
+          | :connection_refused
+          | :ttl_expired
+          | :command_not_supported
+          | :address_type_not_supported
+          | {:unknown_reply, byte()}
+          | {:unexpected_response, binary()}
 
   @typedoc """
   The error reason.
