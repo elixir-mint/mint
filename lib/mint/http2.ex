@@ -1335,8 +1335,6 @@ defmodule Mint.HTTP2 do
     connection_window_size =
       Keyword.get(opts, :connection_window_size, @default_connection_window_size)
 
-    validate_window_size!(:connection_window_size, connection_window_size)
-
     receive_window_update_threshold =
       Keyword.get(
         opts,
@@ -1344,15 +1342,23 @@ defmodule Mint.HTTP2 do
         @default_receive_window_update_threshold
       )
 
-    validate_receive_window_update_threshold!(receive_window_update_threshold)
     client_settings_params = Keyword.get(opts, :client_settings, [])
+
+    try do
+      validate_window_size!(:connection_window_size, connection_window_size)
+      validate_receive_window_update_threshold!(receive_window_update_threshold)
+      validate_client_settings!(client_settings_params)
+    rescue
+      error in ArgumentError ->
+        _ = transport.close(socket)
+        reraise error, __STACKTRACE__
+    end
 
     client_settings_params =
       client_settings_params
       |> Keyword.put_new(:initial_window_size, @default_stream_window_size)
       |> Keyword.put_new(:max_header_list_size, @default_max_header_list_size)
 
-    validate_client_settings!(client_settings_params)
     # If the port is the default for the scheme, don't add it to the :authority pseudo-header
     uri_host = Util.uri_host(hostname)
 
@@ -1364,11 +1370,15 @@ defmodule Mint.HTTP2 do
       end
 
     unless mode in [:active, :passive] do
+      _ = transport.close(socket)
+
       raise ArgumentError,
             "the :mode option must be either :active or :passive, got: #{inspect(mode)}"
     end
 
     unless is_boolean(log?) do
+      _ = transport.close(socket)
+
       raise ArgumentError,
             "the :log option must be a boolean, got: #{inspect(log?)}"
     end

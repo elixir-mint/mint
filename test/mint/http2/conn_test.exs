@@ -360,7 +360,8 @@ defmodule Mint.HTTP2Test do
   describe "connect/4" do
     @describetag :no_connection
 
-    test "raises an error if the :log option is not a boolean", %{server_port: port} do
+    test "raises an error if the :log option is not a boolean and closes the socket",
+         %{server_port: port, server_socket_task: server_socket_task} do
       message = "the :log option must be a boolean, got: \"not a boolean\""
 
       assert_raise ArgumentError, message, fn ->
@@ -369,9 +370,13 @@ defmodule Mint.HTTP2Test do
           transport_opts: [verify: :verify_none]
         )
       end
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
     end
 
-    test "raises an error if the :mode option is not :active or :passive", %{server_port: port} do
+    test "raises an error if the :mode option is not :active or :passive and closes the socket",
+         %{server_port: port, server_socket_task: server_socket_task} do
       message = "the :mode option must be either :active or :passive, got: :invalid"
 
       assert_raise ArgumentError, message, fn ->
@@ -380,10 +385,14 @@ defmodule Mint.HTTP2Test do
           transport_opts: [verify: :verify_none]
         )
       end
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
     end
 
-    test "raises an error if the client :max_header_list_size setting is :infinity",
-         %{server_port: port} do
+    test "raises an error if the client :max_header_list_size setting is :infinity " <>
+           "and closes the socket",
+         %{server_port: port, server_socket_task: server_socket_task} do
       message = ":max_header_list_size must be an integer, got: :infinity"
 
       assert_raise ArgumentError, message, fn ->
@@ -392,6 +401,22 @@ defmodule Mint.HTTP2Test do
           transport_opts: [verify: :verify_none]
         )
       end
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
+    end
+
+    test "raises an error if the client settings aren't a keyword list and closes the socket",
+         %{server_port: port, server_socket_task: server_socket_task} do
+      assert_raise ArgumentError, "settings must be a keyword list", fn ->
+        HTTP2.connect(:https, "localhost", port,
+          client_settings: %{initial_window_size: 100_000},
+          transport_opts: [verify: :verify_none]
+        )
+      end
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
     end
 
     test "closes the transport socket if anything goes wrong during the setup",
@@ -4433,21 +4458,25 @@ defmodule Mint.HTTP2Test do
       assert conn.receive_window_remaining == 65_535
     end
 
-    test "rejects a :connection_window_size below the spec minimum" do
-      assert_raise ArgumentError, ~r/:connection_window_size/, fn ->
-        HTTP2.initiate(:https, self(), "localhost", 443, connection_window_size: 1024)
-      end
-    end
+    for {name, option, value} <- [
+          {"a :connection_window_size below the spec minimum", :connection_window_size, 1024},
+          {"a :connection_window_size above 2^31-1", :connection_window_size, 2_147_483_648},
+          {"a non-positive :receive_window_update_threshold", :receive_window_update_threshold, 0}
+        ] do
+      @tag :no_connection
+      test "rejects #{name} and closes the socket",
+           %{server_port: port, server_socket_task: server_socket_task} do
+        option = unquote(option)
 
-    test "rejects a :connection_window_size above 2^31-1" do
-      assert_raise ArgumentError, ~r/:connection_window_size/, fn ->
-        HTTP2.initiate(:https, self(), "localhost", 443, connection_window_size: 2_147_483_648)
-      end
-    end
+        assert_raise ArgumentError, ~r/#{inspect(option)}/, fn ->
+          HTTP2.connect(:https, "localhost", port, [
+            {:transport_opts, [verify: :verify_none]},
+            {option, unquote(value)}
+          ])
+        end
 
-    test "rejects a non-positive :receive_window_update_threshold" do
-      assert_raise ArgumentError, ~r/:receive_window_update_threshold/, fn ->
-        HTTP2.initiate(:https, self(), "localhost", 443, receive_window_update_threshold: 0)
+        assert {:ok, server_socket} = Task.await(server_socket_task)
+        assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
       end
     end
   end
