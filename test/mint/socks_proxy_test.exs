@@ -160,6 +160,18 @@ defmodule Mint.SOCKSProxyTest do
     assert_receive {^proxy_ref, :connect, {{0, 0, 0, 0, 0, 0, 0, 1}, 80}}
   end
 
+  test "the :loopback address is sent as the IPv4 loopback address" do
+    {proxy_port, proxy_ref} = start_socks_proxy(reply: 0x05)
+
+    assert {:error, %Mint.HTTPError{reason: {:proxy, {:socks5, :connection_refused}}}} =
+             HTTP.connect(:http, :loopback, 80,
+               hostname: "localhost",
+               proxy: {:socks5, "localhost", proxy_port, []}
+             )
+
+    assert_receive {^proxy_ref, :connect, {{127, 0, 0, 1}, 80}}
+  end
+
   test "error replies from the proxy" do
     for {reply, reason} <- [
           {0x01, :general_failure},
