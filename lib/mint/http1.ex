@@ -492,6 +492,8 @@ defmodule Mint.HTTP1 do
       {:error, error} ->
         {:error, conn, error}
     end
+  catch
+    {:mint, reason} -> {:error, conn, wrap_error(reason)}
   end
 
   def stream_request_body(%__MODULE__{} = conn, request_ref, _chunk)

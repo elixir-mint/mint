@@ -2466,6 +2466,22 @@ defmodule Mint.HTTP1Test do
       assert %HTTPError{reason: {:unallowed_trailing_header, "Host"}} = error
     end
 
+    test "sending invalid trailer headers is an error",
+         %{conn: conn, server_socket: server_socket} do
+      {:ok, conn, ref} = HTTP1.request(conn, "POST", "/", [], :stream)
+      _request = receive_request_string(server_socket)
+
+      value = "abc\r\nx-injected: 1"
+
+      assert {:error, conn, %HTTPError{reason: {:invalid_header_value, "x-checksum", ^value}}} =
+               HTTP1.stream_request_body(conn, ref, {:eof, [{"x-checksum", value}]})
+
+      assert {:error, _conn, %HTTPError{reason: {:invalid_header_name, "x checksum"}}} =
+               HTTP1.stream_request_body(conn, ref, {:eof, [{"x checksum", "abc"}]})
+
+      refute_receive {:tcp, ^server_socket, _data}
+    end
+
     test "pipeline", %{conn: conn} do
       {:ok, conn, ref1} = HTTP1.request(conn, "GET", "/", [], :stream)
       {:ok, conn} = HTTP1.stream_request_body(conn, ref1, "hello")
