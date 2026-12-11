@@ -68,6 +68,34 @@ defmodule Mint.SOCKSProxyTest do
              )
   end
 
+  test "HTTPS with only HTTP/2 fails without a request when the host negotiates no protocol" do
+    %{server_config: server_config, client_config: client_config} =
+      Mint.TestCertificates.pkix_test_chain()
+
+    test_pid = self()
+    ref = make_ref()
+    socket_opts = [mode: :binary, packet: :raw, active: false, reuseaddr: true]
+    {:ok, listen_socket} = :ssl.listen(0, socket_opts ++ server_config)
+    {:ok, {_address, origin_port}} = :ssl.sockname(listen_socket)
+
+    spawn_link(fn ->
+      {:ok, socket} = :ssl.transport_accept(listen_socket)
+      {:ok, socket} = :ssl.handshake(socket, 10_000)
+      send(test_pid, {ref, :received, :ssl.recv(socket, 0, 2000)})
+    end)
+
+    {proxy_port, _proxy_ref} = start_socks_proxy()
+
+    assert {:error, %Mint.TransportError{reason: :protocol_not_negotiated}} =
+             HTTP.connect(:https, "localhost", origin_port,
+               protocols: [:http2],
+               proxy: {:socks5, "localhost", proxy_port, []},
+               transport_opts: [cacerts: client_config[:cacerts]]
+             )
+
+    assert_receive {^ref, :received, {:error, :closed}}, 2000
+  end
+
   test "username/password authentication" do
     {origin_port, _origin_ref} = start_http_origin()
     {proxy_port, proxy_ref} = start_socks_proxy(method: 0x02)
