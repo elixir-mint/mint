@@ -30,7 +30,8 @@ defmodule Mint.UnsafeProxy do
     # the caller's :mode.
     proxy_opts = Keyword.merge(Keyword.take(opts, [:mode]), proxy_opts)
 
-    with {:ok, state} <- Mint.HTTP1.connect(proxy_scheme, proxy_address, proxy_port, proxy_opts) do
+    with :ok <- validate_hostname(scheme, hostname, port),
+         {:ok, state} <- Mint.HTTP1.connect(proxy_scheme, proxy_address, proxy_port, proxy_opts) do
       conn = %UnsafeProxy{
         scheme: scheme,
         hostname: hostname,
@@ -41,6 +42,17 @@ defmodule Mint.UnsafeProxy do
       }
 
       {:ok, conn}
+    end
+  end
+
+  # A URI delimiter in the host would make the proxy parse the absolute-form
+  # request target as a different host than the one given.
+  defp validate_hostname(scheme, hostname, port) do
+    if String.contains?(Util.uri_host_without_brackets(hostname), ["/", "?", "#", "@"]) do
+      target = request_line(%UnsafeProxy{scheme: scheme, hostname: hostname, port: port}, nil)
+      {:error, %Mint.HTTPError{module: Mint.HTTP1, reason: {:invalid_request_target, target}}}
+    else
+      :ok
     end
   end
 

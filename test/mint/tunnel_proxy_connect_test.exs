@@ -152,6 +152,28 @@ defmodule Mint.TunnelProxyConnectTest do
     assert head =~ "CONNECT [::1]:443 HTTP/1.1\r\n"
   end
 
+  test "a host containing a URI delimiter is rejected without connecting to the proxy" do
+    {:ok, listen_socket} =
+      :gen_tcp.listen(0, mode: :binary, packet: :raw, active: false, reuseaddr: true)
+
+    {:ok, proxy_port} = :inet.port(listen_socket)
+
+    for host <- [
+          "internal.test#.allowed.test",
+          "internal.test:22/.allowed.test",
+          "user@internal.test",
+          "internal.test?.allowed.test",
+          "httpbin:80.allowed.test"
+        ] do
+      assert {:error, %Mint.HTTPError{reason: {:proxy, {:invalid_request_target, authority}}}} =
+               HTTP.connect(:https, host, 443, proxy: {:http, "localhost", proxy_port, []})
+
+      assert authority == "#{host}:443"
+    end
+
+    assert {:error, :timeout} = :gen_tcp.accept(listen_socket, 100)
+  end
+
   test "the tunnel TLS session verifies the certificate against the :hostname identity" do
     %{server_config: server_config, client_config: client_config} =
       Mint.TestCertificates.pkix_test_chain()

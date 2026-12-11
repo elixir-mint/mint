@@ -19,7 +19,8 @@ defmodule Mint.TunnelProxy do
 
     authority = connect_authority(address, port, opts)
 
-    with {:ok, conn} <- HTTP1.connect(proxy_scheme, proxy_address, proxy_port, proxy_opts),
+    with :ok <- validate_authority(authority, port),
+         {:ok, conn} <- HTTP1.connect(proxy_scheme, proxy_address, proxy_port, proxy_opts),
          timeout_deadline = timeout_deadline(proxy_opts),
          headers = connect_headers(opts, authority),
          {:ok, conn, ref} <- HTTP1.request(conn, "CONNECT", authority, headers, nil),
@@ -116,6 +117,32 @@ defmodule Mint.TunnelProxy do
   defp connect_authority(address, port, opts) do
     "#{Mint.Core.Util.uri_host(format_address(address, opts))}:#{port}"
   end
+
+  # A URI delimiter in the host, or a ":" outside a bracketed IPv6 literal,
+  # would make the proxy parse the authority as a different host or port than
+  # the one given.
+  defp validate_authority(authority, port) do
+    host = String.replace_suffix(authority, ":#{port}", "")
+
+    if String.contains?(host, ["/", "?", "#", "@"]) or
+         (String.contains?(host, ":") and not ipv6_literal?(host)) do
+      {:error, wrap_error({:proxy, {:invalid_request_target, authority}})}
+    else
+      :ok
+    end
+  end
+
+  defp ipv6_literal?("[" <> rest) do
+    case String.split_at(rest, -1) do
+      {address, "]"} ->
+        match?({:ok, _}, :inet.parse_ipv6strict_address(String.to_charlist(address)))
+
+      _other ->
+        false
+    end
+  end
+
+  defp ipv6_literal?(_host), do: false
 
   defp format_address(address, _opts) when is_binary(address), do: address
 
