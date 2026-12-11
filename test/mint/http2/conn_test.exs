@@ -5136,6 +5136,34 @@ defmodule Mint.HTTP2Test do
       assert HTTP2.open?(conn)
     end
 
+    test "ending a request whose send window is negative", %{conn: conn} do
+      {conn, ref} = open_request(conn, :stream)
+      assert {:ok, conn} = HTTP2.stream_request_body(conn, ref, "0123456789")
+
+      assert_recv_frames [
+        headers(stream_id: stream_id),
+        data(stream_id: stream_id, data: "0123456789")
+      ]
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [settings(params: [initial_window_size: 0])])
+
+      assert_recv_frames [settings(flags: flags)]
+      assert flags == set_flags(:settings, [:ack])
+      assert HTTP2.get_window_size(conn, {:request, ref}) == -10
+
+      assert {:error, %HTTP2{} = conn, error} = HTTP2.stream_request_body(conn, ref, "")
+      assert_http2_error error, {:exceeds_window_size, :request, -10}
+      assert_recv_frames []
+
+      assert {:ok, conn} = HTTP2.stream_request_body(conn, ref, :eof)
+
+      assert_recv_frames [data(stream_id: ^stream_id, data: "", flags: flags)]
+      assert flag_set?(flags, :data, :end_stream)
+
+      assert HTTP2.open?(conn)
+    end
+
     test "streaming a request on a request that wasn't opened with :stream errors out",
          %{conn: conn} do
       {conn, ref} = open_request(conn)

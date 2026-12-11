@@ -1684,6 +1684,12 @@ defmodule Mint.HTTP2 do
     data_size = IO.iodata_length(data)
 
     cond do
+      # An empty DATA frame with END_STREAM can be sent without flow-control
+      # credit (RFC 9113 6.9.1), and a send window can be negative after the
+      # server lowers SETTINGS_INITIAL_WINDOW_SIZE (RFC 9113 6.9.2).
+      data_size == 0 and :end_stream in enabled_flags ->
+        encode_data_chunk(conn, stream_id, data, enabled_flags)
+
       data_size > stream.send_window_size ->
         throw(
           {:mint, conn, wrap_error({:exceeds_window_size, :request, stream.send_window_size})}
