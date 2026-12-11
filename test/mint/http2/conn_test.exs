@@ -4268,6 +4268,22 @@ defmodule Mint.HTTP2Test do
       assert HTTP2.request_body_window(conn, ref) == initial_send_window - byte_size(body_chunk)
     end
 
+    test "request_body_window/2 doesn't go below zero when the server lowers its window",
+         %{conn: conn} do
+      {conn, ref} = open_request(conn, :stream)
+      assert {:ok, conn} = HTTP2.stream_request_body(conn, ref, "0123456789")
+
+      assert_recv_frames [headers(), data()]
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [settings(params: [initial_window_size: 0])])
+
+      assert_recv_frames [settings()]
+
+      assert HTTP2.get_window_size(conn, {:request, ref}) == -10
+      assert HTTP2.request_body_window(conn, ref) == 0
+    end
+
     test "request_body_window/2 raises if the request is not found", %{conn: conn} do
       assert_raise ArgumentError, ~r/request with request reference .+ was not found/, fn ->
         HTTP2.request_body_window(conn, make_ref())

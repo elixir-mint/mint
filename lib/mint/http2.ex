@@ -1478,7 +1478,9 @@ defmodule Mint.HTTP2 do
   @doc since: "1.8.0"
   @impl true
   def request_body_window(%__MODULE__{} = conn, ref) do
-    min(get_window_size(conn, :connection), get_window_size(conn, {:request, ref}))
+    # A send window is negative when the server lowers SETTINGS_INITIAL_WINDOW_SIZE
+    # by more than the credit the stream has left (RFC 9113 6.9.2).
+    max(min(get_window_size(conn, :connection), get_window_size(conn, {:request, ref})), 0)
   end
 
   ## Helpers
