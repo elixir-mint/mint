@@ -3078,8 +3078,8 @@ defmodule Mint.HTTP2 do
         "promised request scheme #{inspect(pseudo[":scheme"])} is not the connection's " <>
           "scheme #{inspect(conn.scheme)}"
 
-      normalize_authority(pseudo[":authority"], conn.scheme) !=
-          normalize_authority(conn.authority, conn.scheme) ->
+      normalize_authority(pseudo[":authority"], conn) !=
+          normalize_authority(conn.authority, conn) ->
         "promised request authority #{inspect(pseudo[":authority"])} is not the " <>
           "connection's authority #{inspect(conn.authority)}"
 
@@ -3089,11 +3089,18 @@ defmodule Mint.HTTP2 do
   end
 
   # Hosts are case-insensitive and an explicit default port names the same origin as
-  # no port (RFC 3986 6.2.2.1 and 6.2.3).
-  defp normalize_authority(authority, scheme) do
-    authority
-    |> String.downcase(:ascii)
-    |> String.replace_suffix(":#{URI.default_port(scheme)}", "")
+  # no port (RFC 3986 6.2.2.1 and 6.2.3). The connection's authority has no port when
+  # the connection is on the scheme's default port, and only then is the default port
+  # removed from the end of the authority.
+  defp normalize_authority(authority, conn) do
+    authority = String.downcase(authority, :ascii)
+    default_port = URI.default_port(conn.scheme)
+
+    if conn.port == default_port do
+      String.replace_suffix(authority, ":#{default_port}", "")
+    else
+      authority
+    end
   end
 
   defp validate_promised_fields([], pseudo, _regular?), do: {:ok, pseudo}

@@ -3269,7 +3269,9 @@ defmodule Mint.HTTP2Test do
       other_origins = [
         {"https", "example.com"},
         {"https", "localhost:1"},
-        {"http", conn.authority}
+        {"http", conn.authority},
+        {"https", "#{conn.authority}:443"},
+        {"https", <<0xFF>> <> conn.authority}
       ]
 
       frames =
@@ -3290,12 +3292,16 @@ defmodule Mint.HTTP2Test do
       assert_recv_frames [
         rst_stream(stream_id: 2, error_code: :protocol_error),
         rst_stream(stream_id: 4, error_code: :protocol_error),
-        rst_stream(stream_id: 6, error_code: :protocol_error)
+        rst_stream(stream_id: 6, error_code: :protocol_error),
+        rst_stream(stream_id: 8, error_code: :protocol_error),
+        rst_stream(stream_id: 10, error_code: :protocol_error)
       ]
 
       refute Map.has_key?(conn.streams, 2)
       refute Map.has_key?(conn.streams, 4)
       refute Map.has_key?(conn.streams, 6)
+      refute Map.has_key?(conn.streams, 8)
+      refute Map.has_key?(conn.streams, 10)
       assert HTTP2.open?(conn)
     end
 
@@ -3303,7 +3309,7 @@ defmodule Mint.HTTP2Test do
            "and an explicit default port",
          %{conn: conn} do
       # The authority of a connection on the scheme's default port has no port.
-      conn = %{conn | authority: "localhost"}
+      conn = %{conn | port: 443, authority: "localhost"}
       {conn, ref} = open_request(conn)
 
       assert_recv_frames [headers(stream_id: stream_id)]
