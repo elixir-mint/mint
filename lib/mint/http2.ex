@@ -660,9 +660,10 @@ defmodule Mint.HTTP2 do
     conn = send!(conn, payload)
     {:ok, conn, ref}
   catch
-    :throw, {:mint, _conn, reason} ->
-      # The stream is invalid and "_conn" may be tracking it, so we return the original connection instead.
-      {:error, conn, reason}
+    :throw, {:mint, failed_conn, reason} ->
+      # The stream is invalid and "failed_conn" may be tracking it, so we return the original
+      # connection instead, closed if sending found the socket closed.
+      {:error, keep_closed_state(conn, failed_conn), reason}
   end
 
   @doc """
@@ -700,9 +701,10 @@ defmodule Mint.HTTP2 do
         {:error, conn, wrap_error(:unknown_request_to_stream)}
     end
   catch
-    :throw, {:mint, _conn, reason} ->
-      # The stream is invalid and "_conn" may be tracking it, so we return the original connection instead.
-      {:error, conn, reason}
+    :throw, {:mint, failed_conn, reason} ->
+      # The stream is invalid and "failed_conn" may be tracking it, so we return the original
+      # connection instead, closed if sending found the socket closed.
+      {:error, keep_closed_state(conn, failed_conn), reason}
   end
 
   @doc """
@@ -1480,6 +1482,15 @@ defmodule Mint.HTTP2 do
   end
 
   ## Helpers
+
+  defp keep_closed_state(conn, %__MODULE__{state: :closed} = failed_conn) do
+    _ = conn.transport.close(conn.socket)
+    %{conn | state: :closed, closed_reason: failed_conn.closed_reason}
+  end
+
+  defp keep_closed_state(conn, _failed_conn) do
+    conn
+  end
 
   defp handle_closed(conn) do
     _ = conn.transport.close(conn.socket)

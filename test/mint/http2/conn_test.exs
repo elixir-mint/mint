@@ -1311,6 +1311,55 @@ defmodule Mint.HTTP2Test do
       assert HTTP2.open?(conn)
       assert HTTP2.get_window_size(conn, :connection) == expected_window_size
     end
+
+    @tag :with_transport_mock
+    test "when the socket is closed on request", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      expected_window_size = HTTP2.get_window_size(conn, :connection)
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:error, %HTTP2{} = conn, error} = HTTP2.request(conn, "GET", "/", [], "XX")
+      assert_transport_error error, :closed
+
+      refute HTTP2.open?(conn)
+      assert {:error, :closed} = conn |> HTTP2.get_socket() |> :ssl.connection_information()
+      assert HTTP2.open_request_count(conn) == 0
+      assert HTTP2.get_window_size(conn, :connection) == expected_window_size
+
+      assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :remote_closed
+    end
+
+    @tag :with_transport_mock
+    test "when the socket is closed on stream request body", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref} = open_request(conn, :stream)
+
+      assert_recv_frames [headers()]
+
+      expected_window_size = HTTP2.get_window_size(conn, :connection)
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:error, %HTTP2{} = conn, error} = HTTP2.stream_request_body(conn, ref, "XX")
+      assert_transport_error error, :closed
+
+      refute HTTP2.open?(conn)
+      assert {:error, :closed} = conn |> HTTP2.get_socket() |> :ssl.connection_information()
+      assert HTTP2.get_window_size(conn, :connection) == expected_window_size
+
+      assert {:error, _conn, error} = HTTP2.stream_request_body(conn, ref, "XX")
+      assert_http2_error error, :closed
+      assert error.closed_reason == :remote_closed
+    end
   end
 
   describe "headers and continuation" do
