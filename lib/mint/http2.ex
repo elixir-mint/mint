@@ -2790,20 +2790,37 @@ defmodule Mint.HTTP2 do
     @valid_client_settings -- [:initial_window_size, :header_table_size]
 
   defp apply_client_settings(conn, client_settings) do
-    Enum.reduce(client_settings, conn, fn
-      {:initial_window_size, initial_window_size}, conn ->
-        update_client_initial_window_size(conn, initial_window_size)
+    old_iws = conn.client_settings.initial_window_size
 
-      {:header_table_size, header_table_size}, conn ->
-        conn = update_in(conn.decode_table, &HPAX.protocol_resize(&1, header_table_size))
-        put_in(conn.client_settings.header_table_size, header_table_size)
+    conn =
+      Enum.reduce(client_settings, conn, fn
+        {:initial_window_size, initial_window_size}, conn ->
+          update_client_initial_window_size(conn, initial_window_size)
 
-      {setting, value}, conn when setting in unquote(valid_client_settings_without_iws) ->
-        update_in(conn.client_settings, &%{&1 | setting => value})
+        {:header_table_size, header_table_size}, conn ->
+          conn = update_in(conn.decode_table, &HPAX.protocol_resize(&1, header_table_size))
+          put_in(conn.client_settings.header_table_size, header_table_size)
 
-      {setting, _value}, _conn ->
-        raise "received ack from server for invalid client setting: #{inspect(setting)}}"
-    end)
+        {setting, value}, conn when setting in unquote(valid_client_settings_without_iws) ->
+          update_in(conn.client_settings, &%{&1 | setting => value})
+
+        {setting, _value}, _conn ->
+          raise "received ack from server for invalid client setting: #{inspect(setting)}}"
+      end)
+
+    # A smaller window can leave a stream at or below the refill threshold
+    # without more DATA arriving to trigger the refill.
+    if conn.client_settings.initial_window_size < old_iws do
+      frames =
+        for {stream_id, stream} <- conn.streams,
+            stream.state in [:open, :half_closed_local],
+            reduce: [],
+            do: (frames -> maybe_refill_stream(frames, conn, stream_id))
+
+      send_refills(conn, frames)
+    else
+      conn
+    end
   end
 
   defp update_server_initial_window_size(conn, new_iws) do

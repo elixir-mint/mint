@@ -4412,6 +4412,64 @@ defmodule Mint.HTTP2Test do
                    client_settings: [initial_window_size: 100_000]
                  ]
 
+    test "lowering the initial window size refills a stream left at the threshold",
+         %{conn: conn} do
+      {conn, _ref} = open_request(conn)
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      # 50_000 bytes consumed leave 50_000 bytes of the stream window, above the
+      # 40_000 threshold. Lowering the window by 50_000 leaves the server none.
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:ok, %HTTP2{} = conn, _responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]} | frames
+               ])
+
+      assert_recv_frames []
+
+      {:ok, conn} = HTTP2.put_settings(conn, initial_window_size: 50_000)
+      assert_recv_frames [settings(params: [initial_window_size: 50_000])]
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [settings(flags: set_flags(:settings, [:ack]), params: [])])
+
+      assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 50_000)]
+      assert conn.streams[stream_id].receive_window_remaining == 50_000
+    end
+
+    @tag :with_transport_mock
+    test "the settings after a lower initial window size are applied before the refill is sent",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, _ref} = open_request(conn)
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:ok, %HTTP2{} = conn, _responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]} | frames
+               ])
+
+      {:ok, conn} = HTTP2.put_settings(conn, initial_window_size: 50_000, enable_push: false)
+      assert_recv_frames [settings(params: [initial_window_size: 50_000, enable_push: false])]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:econnreset)}
+      end)
+
+      assert {:error, %HTTP2{} = conn, error, []} =
+               stream_frames(conn, [settings(flags: set_flags(:settings, [:ack]), params: [])])
+
+      assert_transport_error error, :econnreset
+      assert HTTP2.get_client_setting(conn, :initial_window_size) == 50_000
+      assert HTTP2.get_client_setting(conn, :enable_push) == false
+    end
+
     test "padding of DATA frames counts towards the receive windows", %{conn: conn} do
       {conn, _ref} = open_request(conn)
       assert_recv_frames [headers(stream_id: stream_id)]
@@ -4567,6 +4625,34 @@ defmodule Mint.HTTP2Test do
                    client_settings: [initial_window_size: 100_000],
                    stream_window_refill: :manual
                  ]
+
+    test "lowering the initial window size refills a released stream left at the threshold",
+         %{conn: conn} do
+      {conn, ref} = open_request(conn)
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:ok, %HTTP2{} = conn, _responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]} | frames
+               ])
+
+      # The 50_000 bytes left in the stream window are above the 40_000
+      # threshold, so releasing the body sends nothing yet.
+      assert {:ok, conn} = HTTP2.refill_window(conn, ref, 50_000)
+      assert_recv_frames []
+
+      {:ok, conn} = HTTP2.put_settings(conn, initial_window_size: 50_000)
+      assert_recv_frames [settings(params: [initial_window_size: 50_000])]
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [settings(flags: set_flags(:settings, [:ack]), params: [])])
+
+      assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 50_000)]
+      assert conn.streams[stream_id].receive_window_remaining == 50_000
+    end
 
     test "holds back the stream refill until the body is released and refills the connection",
          %{conn: conn} do
@@ -4999,14 +5085,17 @@ defmodule Mint.HTTP2Test do
       assert {:ok, %HTTP2{} = conn, []} =
                stream_frames(conn, [settings(flags: set_flags(:settings, [:ack]), params: [])])
 
+      # The 2 bytes of credit left are below the threshold, so the stream is
+      # refilled right away.
+      assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 6)]
       assert conn.streams[stream_id].receive_window_size == 8
-      assert conn.streams[stream_id].receive_window_remaining == 2
+      assert conn.streams[stream_id].receive_window_remaining == 8
 
       assert {:ok, %HTTP2{} = conn, [{:data, ^ref, "12"}]} =
                stream_frames(conn, [data(stream_id: stream_id, data: "12")])
 
       assert conn.streams[stream_id].receive_window_remaining == 8
-      assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 8)]
+      assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 2)]
     end
 
     @tag connect_options: [
