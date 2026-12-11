@@ -35,6 +35,12 @@ defmodule Mint.Core.Transport.SSLTest do
       refute Enum.any?(default_ciphers, &(&1.cipher == :"3des_ede_cbc"))
     end
 
+    test "no CCM with 8-byte tags", %{default_ciphers: default_ciphers} do
+      refute :ssl.str_to_suite(~c"TLS_AES_128_CCM_8_SHA256") in default_ciphers
+      refute :ssl.str_to_suite(~c"TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8") in default_ciphers
+      refute Enum.any?(default_ciphers, &(&1.cipher in [:aes_128_ccm_8, :aes_256_ccm_8]))
+    end
+
     test "only AEAD ciphers", %{default_ciphers: default_ciphers} do
       assert Enum.all?(default_ciphers, &(&1.mac == :aead))
     end

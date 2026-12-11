@@ -781,7 +781,11 @@ defmodule Mint.Core.Transport.SSL do
     if ssl_version() >= [8, 2, 4] do
       # :ssl.filter_cipher_suites/2 is available in ssl v8.2.4+
       versions
-      |> Enum.flat_map(&:ssl.filter_cipher_suites(:ssl.cipher_suites(:all, &1), []))
+      |> Enum.flat_map(
+        &:ssl.filter_cipher_suites(:ssl.cipher_suites(:all, &1),
+          cipher: fn cipher -> cipher not in [:aes_128_ccm_8, :aes_256_ccm_8] end
+        )
+      )
       |> Enum.uniq()
     else
       :ssl.cipher_suites(:all)

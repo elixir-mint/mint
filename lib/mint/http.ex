@@ -428,7 +428,9 @@ defmodule Mint.HTTP do
       `:ssl.filter_cipher_suites(:ssl.cipher_suites(:all, version), [])`
       where `version` is each value in the `:versions` setting. This list is
       then filtered according to the blocklist in
-      [RFC7540 appendix A](https://tools.ietf.org/html/rfc7540#appendix-A);
+      [RFC7540 appendix A](https://tools.ietf.org/html/rfc7540#appendix-A),
+      and the CCM suites with 8-byte tags (`:aes_128_ccm_8` and `:aes_256_ccm_8`)
+      are left out, as in the default list of Erlang/OTP 29;
       May be overridden by the caller. See the "Supporting older cipher suites"
       section below for some examples.
 
