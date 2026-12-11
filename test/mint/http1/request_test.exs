@@ -65,6 +65,10 @@ defmodule Mint.HTTP1.RequestTest do
                {:error, {:invalid_request_method, "GET\t"}}
     end
 
+    test "empty method is rejected" do
+      assert Request.encode("", "/", [], nil) == {:error, {:invalid_request_method, ""}}
+    end
+
     test "custom token method is accepted" do
       assert encode_request("PROPFIND", "/", [], nil) ==
                request_string("""
