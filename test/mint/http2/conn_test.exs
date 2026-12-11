@@ -3726,6 +3726,73 @@ defmodule Mint.HTTP2Test do
       refute HTTP2.open?(conn)
     end
 
+    @tag connect_options: [
+           stream_window_refill: :manual,
+           client_settings: [initial_window_size: 20_000]
+         ]
+    test "server sends DATA past the stream receive window", %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      # The data of the last frame fits in the 10_000 bytes left in the stream
+      # window, but its pad length byte and padding don't.
+      chunk = String.duplicate("a", 10_000)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]},
+                 data(stream_id: stream_id, data: chunk),
+                 data(
+                   stream_id: stream_id,
+                   data: String.duplicate("a", 9_900),
+                   padding: String.duplicate("p", 100)
+                 )
+               ])
+
+      assert [
+               {:status, ^ref, 200},
+               {:headers, ^ref, []},
+               {:data, ^ref, ^chunk},
+               {:error, ^ref, error}
+             ] =
+               responses
+
+      assert_http2_error error, {:flow_control_error, debug_data}
+      assert debug_data =~ "exceeds the stream receive window"
+
+      assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :flow_control_error)]
+
+      assert HTTP2.open?(conn)
+      assert HTTP2.open_request_count(conn) == 0
+      assert conn.receive_window_remaining == 16 * 1024 * 1024 - 20_001
+    end
+
+    @tag connect_options: [connection_window_size: 65_535, receive_window_update_threshold: 1]
+    test "server sends DATA past the connection receive window", %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      chunk = String.duplicate("a", 16_384)
+      frames = for _ <- 1..4, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:error, %HTTP2{} = conn, error, responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]} | frames
+               ])
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, []} | data] = responses
+      assert data == List.duplicate({:data, ref, chunk}, 3)
+
+      assert_http2_error error, {:flow_control_error, debug_data}
+      assert debug_data =~ "exceeds the connection receive window"
+
+      assert_recv_frames [goaway(error_code: :flow_control_error)]
+
+      refute HTTP2.open?(conn)
+    end
+
     test "server sends invalid WINDOW_UPDATE with 0 window size increment", %{conn: conn} do
       assert {:error, %HTTP2{} = conn, error, _responses = []} =
                stream_frames(conn, [window_update(stream_id: 0, window_size_increment: 0)])
@@ -4631,6 +4698,38 @@ defmodule Mint.HTTP2Test do
 
       assert conn.streams[stream_id].receive_window_remaining == 8
       assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 8)]
+    end
+
+    @tag connect_options: [
+           stream_window_refill: :manual,
+           client_settings: [initial_window_size: 16]
+         ]
+    test "an empty DATA frame is accepted on a stream whose receive window is negative",
+         %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      assert {:ok, %HTTP2{} = conn, _responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]},
+                 data(stream_id: stream_id, data: "1234567890")
+               ])
+
+      {:ok, conn} = HTTP2.put_settings(conn, initial_window_size: 4)
+      assert_recv_frames [settings(params: [initial_window_size: 4])]
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [settings(flags: set_flags(:settings, [:ack]), params: [])])
+
+      assert conn.streams[stream_id].receive_window_remaining == -6
+
+      assert {:ok, %HTTP2{} = conn, [{:data, ^ref, ""}, {:done, ^ref}]} =
+               stream_frames(conn, [
+                 data(stream_id: stream_id, data: "", flags: set_flags(:data, [:end_stream]))
+               ])
+
+      assert HTTP2.open_request_count(conn) == 0
     end
 
     test "put_settings/2 can be used to send settings to server", %{conn: conn} do

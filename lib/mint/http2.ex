@@ -2156,6 +2156,33 @@ defmodule Mint.HTTP2 do
         :manual -> byte_size(data)
       end
 
+    # RFC 9113 6.9 lets a receiver treat DATA past the receive window it
+    # advertised as a FLOW_CONTROL_ERROR. A stream error still counts the frame
+    # against the connection window, so that one is checked first. A stream
+    # window can be negative after we lower SETTINGS_INITIAL_WINDOW_SIZE
+    # (RFC 9113 6.9.2), and DATA without payload doesn't count against it.
+    if window_size_increment > conn.receive_window_remaining do
+      debug_data = "DATA frame exceeds the connection receive window"
+      send_connection_error!(conn, :flow_control_error, debug_data)
+    end
+
+    {conn, responses} =
+      case Map.fetch(conn.streams, stream_id) do
+        {:ok, stream}
+        when window_size_increment > 0 and
+               window_size_increment > stream.receive_window_remaining ->
+          assert_stream_in_state(conn, stream, [:open, :half_closed_local])
+          conn = close_stream!(conn, stream.id, :flow_control_error)
+
+          error =
+            wrap_error({:flow_control_error, "DATA frame exceeds the stream receive window"})
+
+          {conn, [{:error, stream.ref, error} | responses]}
+
+        _other ->
+          {conn, responses}
+      end
+
     conn =
       if window_size_increment > 0 do
         refill_client_windows(conn, stream_id, window_size_increment, unreleased_size)
