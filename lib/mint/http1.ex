@@ -162,9 +162,9 @@ defmodule Mint.HTTP1 do
        headers in requests will be preserved. The default is to lowercase the headers
        because HTTP/1.1 header names are case-insensitive. *Available since v1.6.0*.
     * `:skip_target_validation` - (boolean) if set to `true` the target of a request
-       will not be validated. You might want this if you deal with non standard-
-       conforming URIs but need to preserve them. The default is to validate the request
-       target. *Available since v1.7.0*.
+       will not be validated, except that a target containing CR or LF is rejected. You
+       might want this if you deal with non standard-conforming URIs but need to preserve
+       them. The default is to validate the request target. *Available since v1.7.0*.
     * `:optional_responses` - (list of atoms) a list of optional responses to return.
       Defaults to `[]`. The allowed values in the list are:
        * `:status_reason`: includes the
@@ -1343,7 +1343,14 @@ defmodule Mint.HTTP1 do
 
   defp validate_request_target(target, skip_validation?)
   defp validate_request_target(target, false), do: validate_target(target)
-  defp validate_request_target(_, true), do: :ok
+
+  defp validate_request_target(target, true) do
+    if String.contains?(target, ["\r", "\n"]) do
+      {:error, {:invalid_request_target, target}}
+    else
+      :ok
+    end
+  end
 
   # Percent-encoding is not case sensitive so we have to account for lowercase and uppercase.
   @hex_characters ~c"0123456789abcdefABCDEF"

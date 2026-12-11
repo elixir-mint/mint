@@ -2118,6 +2118,23 @@ defmodule Mint.HTTP1Test do
       end
     end
 
+    test "targets with CR or LF are rejected when target validation is skipped", %{
+      port: port,
+      server_ref: server_ref
+    } do
+      assert {:ok, conn} = HTTP1.connect(:http, "localhost", port, skip_target_validation: true)
+
+      assert_receive {^server_ref, server_socket}
+
+      for target <- ["/a HTTP/1.1\r\nhost: internal\r\n\r\nDELETE /admin", "/a\rb", "/a\nb"] do
+        assert {:error, %Mint.HTTP1{},
+                %Mint.HTTPError{reason: {:invalid_request_target, ^target}}} =
+                 HTTP1.request(conn, "GET", target, [], "")
+      end
+
+      refute_receive {:tcp, ^server_socket, _data}
+    end
+
     test "RST from the server does not leave an open socket" do
       # we need to test passive because in active mode, the VM kills the port automatically
       {:ok, port, server_ref} = TestServer.start()
