@@ -704,14 +704,69 @@ defmodule Mint.HTTP2Test do
       assert [{:status, ^ref, 200}, {:headers, ^ref, []}, {:data, ^ref, "hello"}, {:done, ^ref}] =
                responses
 
-      # the client would normally send two window_updates and a rst_stream, but since the
-      # connection is now read-only, it should send nothing
+      # The body leaves the receive windows above the refill threshold and the
+      # stream is closed on both sides, so there's nothing to send.
       assert_recv_frames []
 
       assert HTTP2.open_request_count(conn) == 0
 
       refute HTTP2.open?(conn, :write)
       assert HTTP2.open?(conn, :read)
+    end
+
+    @tag connect_options: [
+           connection_window_size: 100_000,
+           receive_window_update_threshold: 40_000,
+           client_settings: [initial_window_size: 100_000]
+         ]
+    test "with GOAWAY with :no_error the client keeps refilling the receive windows",
+         %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..6, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 goaway(last_stream_id: stream_id, error_code: :no_error, debug_data: ""),
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]} | frames
+               ])
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, []} | _data] = responses
+
+      assert_recv_frames [
+        window_update(stream_id: 0, window_size_increment: 60_000),
+        window_update(stream_id: ^stream_id, window_size_increment: 60_000)
+      ]
+
+      assert {:ok, %HTTP2{} = conn, [{:data, ^ref, ^chunk}, {:done, ^ref}]} =
+               stream_frames(conn, [
+                 data(stream_id: stream_id, data: chunk, flags: set_flags(:data, [:end_stream]))
+               ])
+
+      assert HTTP2.open_request_count(conn) == 0
+    end
+
+    test "with GOAWAY with :no_error the client still resets streams", %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 goaway(last_stream_id: stream_id, error_code: :no_error, debug_data: ""),
+                 {:headers, stream_id, [{":status", "200"}, {"content-length", "1"}],
+                  [:end_headers]},
+                 data(stream_id: stream_id, data: "hi", flags: set_flags(:data, []))
+               ])
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, _}, {:error, ^ref, error}] = responses
+      assert_http2_error error, {:protocol_error, _debug_data}
+
+      assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :protocol_error)]
+      assert HTTP2.open_request_count(conn) == 0
     end
 
     test "with GOAWAY followed by another GOAWAY then the error reason is from the last GOAWAY",

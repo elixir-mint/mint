@@ -2247,7 +2247,7 @@ defmodule Mint.HTTP2 do
   end
 
   defp send_refills(conn, frames) do
-    if frames != [] and open?(conn) do
+    if frames != [] and open?(conn, :read) do
       conn = send!(conn, Enum.map(frames, &Frame.encode/1))
       apply_refills(conn, frames)
     else
@@ -2926,7 +2926,7 @@ defmodule Mint.HTTP2 do
   end
 
   defp reset_promised_stream(conn, promised_stream_id, error_code) do
-    if open?(conn) do
+    if open?(conn, :read) do
       rst_stream_frame = rst_stream(stream_id: promised_stream_id, error_code: error_code)
       send!(conn, Frame.encode(rst_stream_frame))
     else
@@ -3295,7 +3295,7 @@ defmodule Mint.HTTP2 do
 
         # We send a RST_STREAM with the given error code so that we move the
         # stream to the :closed state (that is, we remove it).
-        open?(conn) ->
+        open?(conn, :read) ->
           error_code = if reason == :remote_end_stream, do: :no_error, else: reason
           rst_stream_frame = rst_stream(stream_id: stream_id, error_code: error_code)
           send!(conn, Frame.encode(rst_stream_frame))
