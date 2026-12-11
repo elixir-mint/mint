@@ -160,6 +160,28 @@ defmodule Mint.HTTP2Test do
     end
 
     @tag :no_connection
+    test "client deals with server sending a frame of unknown type as the first frame",
+         %{server_port: port, server_socket_task: server_socket_task} do
+      assert {:ok, %HTTP2{} = conn} =
+               HTTP2.connect(:https, "localhost", port,
+                 transport_opts: [verify: :verify_none],
+                 mode: :passive
+               )
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert :ok = TestServer.perform_http2_handshake(server_socket)
+
+      :ok = :ssl.send(server_socket, HTTP2.Frame.encode_raw(0x0C, 0, 0, <<0, 3, "foo">>))
+
+      assert {:error, conn, error, _responses = []} = HTTP2.recv(conn, 0, 1000)
+
+      assert_http2_error error,
+                         {:protocol_error, "received invalid frame unknown during handshake"}
+
+      refute HTTP2.open?(conn)
+    end
+
+    @tag :no_connection
     test "handshaking?/1 is true until the server's SETTINGS frame arrives",
          %{server_port: port, server_socket_task: server_socket_task} do
       assert {:ok, %HTTP2{} = conn} =

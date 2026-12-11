@@ -2037,6 +2037,13 @@ defmodule Mint.HTTP2 do
     # Unknown frames MUST be ignored:
     # https://datatracker.ietf.org/doc/html/rfc7540#section-4.1
     # RFC 9113 5.5: unless they appear in the middle of a header block.
+    # RFC 9113 3.4: the server's first frame must be SETTINGS, whatever the type of
+    # the frame it sends instead.
+    if conn.state == :handshaking do
+      debug_data = "received invalid frame unknown during handshake"
+      send_connection_error!(conn, :protocol_error, debug_data)
+    end
+
     if conn.headers_being_processed do
       debug_data =
         "headers are streaming but got an extension frame instead of a CONTINUATION frame"
