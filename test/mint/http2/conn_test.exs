@@ -4935,10 +4935,17 @@ defmodule Mint.HTTP2Test do
     end
 
     @tag :no_connection
-    test "rejects an invalid :stream_window_refill option" do
+    test "rejects an invalid :stream_window_refill option and closes the socket",
+         %{server_port: port, server_socket_task: server_socket_task} do
       assert_raise ArgumentError, ~r/:stream_window_refill/, fn ->
-        HTTP2.initiate(:https, self(), "localhost", 443, stream_window_refill: :sometimes)
+        HTTP2.connect(:https, "localhost", port,
+          transport_opts: [verify: :verify_none],
+          stream_window_refill: :sometimes
+        )
       end
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
     end
   end
 

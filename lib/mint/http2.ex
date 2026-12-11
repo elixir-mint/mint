@@ -1374,6 +1374,8 @@ defmodule Mint.HTTP2 do
     end
 
     unless stream_window_refill in [:auto, :manual] do
+      _ = transport.close(socket)
+
       raise ArgumentError,
             "the :stream_window_refill option must be either :auto or :manual, got: " <>
               inspect(stream_window_refill)
