@@ -244,6 +244,7 @@ defmodule Mint.HTTP2 do
 
     # Settings that the server communicates to the client.
     server_settings: %{
+      header_table_size: 4096,
       enable_push: true,
       max_concurrent_streams: 100,
       initial_window_size: @default_window_size,
@@ -2735,7 +2736,8 @@ defmodule Mint.HTTP2 do
     Enum.reduce(server_settings, conn, fn
       # RFC 7541 4.2: the encoder can use less than the size the server allows.
       {:header_table_size, header_table_size}, conn ->
-        update_in(conn.encode_table, &HPAX.resize(&1, min(header_table_size, 4096)))
+        conn = update_in(conn.encode_table, &HPAX.resize(&1, min(header_table_size, 4096)))
+        put_in(conn.server_settings.header_table_size, header_table_size)
 
       # RFC 9113 6.5.2: a server must not set SETTINGS_ENABLE_PUSH to 1.
       {:enable_push, true}, conn ->

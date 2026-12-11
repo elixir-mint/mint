@@ -5074,6 +5074,7 @@ defmodule Mint.HTTP2Test do
       assert server.decode_table.max_table_size == 4096
       assert server.decode_table.size <= 4096
 
+      assert HTTP2.get_server_setting(conn, :header_table_size) == 65_536
       assert HTTP2.open?(conn)
     end
 
