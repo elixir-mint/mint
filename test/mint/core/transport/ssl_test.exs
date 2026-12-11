@@ -351,6 +351,36 @@ defmodule Mint.Core.Transport.SSLTest do
     end
 
     @tag :capture_log
+    test "reads a :cacertfile again after it is rewritten with the same size and mtime" do
+      trusted = Mint.TestCertificates.pkix_test_chain()
+      other = Mint.TestCertificates.pkix_test_chain()
+      {:ok, port} = Mint.TLSTestServer.start(trusted.server_config)
+
+      cacertfile =
+        Path.join(System.tmp_dir!(), "mint_ssl_test_#{System.unique_integer([:positive])}.pem")
+
+      on_exit(fn -> File.rm(cacertfile) end)
+      opts = [active: false, cacertfile: cacertfile, log_alert: false, reuse_sessions: false]
+
+      trusted_pem = pem_encode(trusted.client_config[:cacerts])
+      other_pem = pem_encode(other.client_config[:cacerts])
+      size = max(byte_size(trusted_pem), byte_size(other_pem))
+
+      File.write!(cacertfile, String.pad_trailing(trusted_pem, size, "\n"))
+      stat = File.stat!(cacertfile)
+      assert {:ok, socket} = SSL.connect("localhost", port, opts)
+      :ok = SSL.close(socket)
+
+      File.write!(cacertfile, String.pad_trailing(other_pem, size, "\n"))
+      File.touch!(cacertfile, stat.mtime)
+      assert Map.take(File.stat!(cacertfile), [:mtime, :size]) == Map.take(stat, [:mtime, :size])
+      :ssl.clear_pem_cache()
+
+      assert {:error, %Mint.TransportError{reason: reason}} = SSL.connect("localhost", port, opts)
+      assert match?({:tls_alert, {:unknown_ca, _}}, reason)
+    end
+
+    @tag :capture_log
     test "keeps using a cached :cacertfile while the file is missing" do
       chain = Mint.TestCertificates.pkix_test_chain()
       {:ok, port} = Mint.TLSTestServer.start(chain.server_config)
@@ -370,13 +400,34 @@ defmodule Mint.Core.Transport.SSLTest do
       assert {:ok, socket} = SSL.connect("localhost", port, opts)
       :ok = SSL.close(socket)
     end
+
+    @tag :capture_log
+    test "doesn't use a cached :cacertfile that can't be read" do
+      chain = Mint.TestCertificates.pkix_test_chain()
+      {:ok, port} = Mint.TLSTestServer.start(chain.server_config)
+
+      cacertfile =
+        Path.join(System.tmp_dir!(), "mint_ssl_test_#{System.unique_integer([:positive])}.pem")
+
+      on_exit(fn -> File.rm(cacertfile) end)
+      opts = [active: false, cacertfile: cacertfile, log_alert: false, reuse_sessions: false]
+
+      write_pem_file!(cacertfile, chain.client_config[:cacerts])
+      assert {:ok, socket} = SSL.connect("localhost", port, opts)
+      :ok = SSL.close(socket)
+
+      File.chmod!(cacertfile, 0o000)
+
+      assert_raise File.Error, fn -> SSL.connect("localhost", port, opts) end
+    end
   end
 
   defp write_pem_file!(path, ders) do
-    File.write!(
-      path,
-      :public_key.pem_encode(for der <- ders, do: {:Certificate, der, :not_encrypted})
-    )
+    File.write!(path, pem_encode(ders))
+  end
+
+  defp pem_encode(ders) do
+    :public_key.pem_encode(for der <- ders, do: {:Certificate, der, :not_encrypted})
   end
 
   defp closed_port(family, ip) do

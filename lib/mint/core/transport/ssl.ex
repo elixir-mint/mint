@@ -628,33 +628,38 @@ defmodule Mint.Core.Transport.SSL do
     end
   end
 
-  # The cache entry is checked against the file's mtime and size so that a
-  # file that is rewritten in place is read again.
+  # The cache entry is checked against a hash of the file's contents so that a
+  # file that is rewritten in place is decoded again. A file rewritten within
+  # the same second with the same size keeps its mtime, ctime, size and inode.
   defp get_cacertfile(path) do
     key = {:mint, {:cacertfile, path}}
 
-    case {File.stat(path), :persistent_term.get(key, :error)} do
-      {{:ok, %File.Stat{mtime: mtime, size: size}}, {:ok, {mtime, size}, cacerts}} ->
-        cacerts
+    case {File.read(path), :persistent_term.get(key, :error)} do
+      {{:ok, contents}, cached} ->
+        hash = :crypto.hash(:sha256, contents)
 
-      {{:ok, %File.Stat{mtime: mtime, size: size}}, _cached} ->
-        cacerts = decode_cacertfile(path)
-        :persistent_term.put(key, {:ok, {mtime, size}, cacerts})
-        cacerts
+        case cached do
+          {:ok, ^hash, cacerts} ->
+            cacerts
+
+          _other ->
+            cacerts = decode_cacertfile(contents)
+            :persistent_term.put(key, {:ok, hash, cacerts})
+            cacerts
+        end
 
       # A cached file that is briefly missing, for example while it's being
       # replaced, keeps its certificates until it's back.
-      {{:error, _reason}, {:ok, _stat, cacerts}} ->
+      {{:error, :enoent}, {:ok, _hash, cacerts}} ->
         cacerts
 
-      {{:error, _reason}, :error} ->
-        decode_cacertfile(path)
+      {{:error, _reason}, _cached} ->
+        path |> File.read!() |> decode_cacertfile()
     end
   end
 
-  defp decode_cacertfile(path) do
-    path
-    |> File.read!()
+  defp decode_cacertfile(contents) do
+    contents
     |> :public_key.pem_decode()
     |> Enum.filter(&match?({:Certificate, _, :not_encrypted}, &1))
     |> Enum.map(&:public_key.pem_entry_decode/1)
