@@ -1661,6 +1661,49 @@ defmodule Mint.HTTP1Test do
     end
   end
 
+  test "no content-length is added to a body sent with the caller's transfer-encoding",
+       %{conn: conn, server_socket: server_socket} do
+    body = "5\r\nhello\r\n0\r\n\r\n"
+
+    {:ok, _conn, _ref} =
+      HTTP1.request(conn, "POST", "/", [{"transfer-encoding", "chunked"}], body)
+
+    assert receive_request_string(server_socket) ==
+             request_string("""
+             POST / HTTP/1.1
+             host: localhost:#{conn.port}
+             user-agent: #{mint_user_agent()}
+             transfer-encoding: chunked
+
+             \
+             """) <> body
+  end
+
+  for transfer_encoding <- ["gzip", ""] do
+    test "content-length is added to a body sent with transfer-encoding: #{inspect(transfer_encoding)}",
+         %{conn: conn, server_socket: server_socket} do
+      {:ok, _conn, _ref} =
+        HTTP1.request(
+          conn,
+          "POST",
+          "/",
+          [{"transfer-encoding", unquote(transfer_encoding)}],
+          "hello"
+        )
+
+      assert receive_request_string(server_socket) ==
+               request_string("""
+               POST / HTTP/1.1
+               content-length: 5
+               host: localhost:#{conn.port}
+               user-agent: #{mint_user_agent()}
+               transfer-encoding: #{unquote(transfer_encoding)}
+
+               hello\
+               """)
+    end
+  end
+
   test "IPv6 literal hostnames are bracketed in the host header",
        %{port: port, server_ref: server_ref} do
     assert {:ok, conn} = HTTP1.connect(:http, "localhost", port, hostname: "::1")

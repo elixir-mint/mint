@@ -1439,11 +1439,22 @@ defmodule Mint.HTTP1 do
     {:ok, headers, :identity}
   end
 
+  # RFC 9112 6.2: a sender must not send Content-Length with Transfer-Encoding,
+  # so a body whose caller's transfer codings end in chunked is taken as already
+  # chunked. Any other body gets Content-Length so that it stays framed.
   defp add_content_length_or_transfer_encoding(headers, body) do
-    length_fun = fn -> body |> IO.iodata_length() |> Integer.to_string() end
+    values = for {_name, "transfer-encoding", value} <- headers, do: value
 
-    {:ok, Headers.put_new_lazy(headers, "Content-Length", "content-length", length_fun),
-     :identity}
+    with {:ok, codings} <- transfer_codings(values),
+         "chunked" <- List.last(codings) do
+      {:ok, headers, :identity}
+    else
+      _other ->
+        length_fun = fn -> body |> IO.iodata_length() |> Integer.to_string() end
+
+        {:ok, Headers.put_new_lazy(headers, "Content-Length", "content-length", length_fun),
+         :identity}
+    end
   end
 
   # Adds chunked as the final transfer coding, after the codings of the last
