@@ -5680,6 +5680,18 @@ defmodule Mint.HTTP2Test do
     end
 
     @tag connect_options: [mode: :passive]
+    @tag :with_transport_mock
+    test "recv/3 closes the socket when the server closes the connection", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+      expect(TransportMock, :close, fn socket -> Transport.SSL.close(socket) end)
+
+      :ok = :ssl.close(server_get_socket())
+
+      assert {:ok, conn, []} = HTTP2.recv(conn, 0, 1000)
+      refute HTTP2.open?(conn)
+    end
+
+    @tag connect_options: [mode: :passive]
     test "timeouts are bubbled up in recv/3 and keep the connection open", %{conn: conn} do
       assert {:error, conn, error, _responses = []} = HTTP2.recv(conn, 0, 0)
       assert_transport_error error, :timeout

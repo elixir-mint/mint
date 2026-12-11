@@ -1482,6 +1482,7 @@ defmodule Mint.HTTP2 do
   ## Helpers
 
   defp handle_closed(conn) do
+    _ = conn.transport.close(conn.socket)
     conn = %{conn | state: :closed, closed_reason: conn.closed_reason || :remote_closed}
 
     if conn.open_client_stream_count > 0 or conn.open_server_stream_count > 0 do
