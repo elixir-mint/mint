@@ -58,6 +58,10 @@ defmodule Mint.HTTP1.Request do
     :ok
   end
 
+  defp validate_header_name!("") do
+    throw({:mint, {:invalid_header_name, ""}})
+  end
+
   defp validate_header_name!(name) do
     _ =
       for <<char <- name>> do

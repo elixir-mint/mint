@@ -38,6 +38,11 @@ defmodule Mint.HTTP1.RequestTest do
                {:error, {:invalid_header_name, "f oo"}}
     end
 
+    test "empty header name" do
+      assert Request.encode("GET", "/", [{"", "bar"}], nil) ==
+               {:error, {:invalid_header_name, ""}}
+    end
+
     test "invalid header value" do
       assert Request.encode("GET", "/", [{"foo", "bar\r\n"}], nil) ==
                {:error, {:invalid_header_value, "foo", "bar\r\n"}}
