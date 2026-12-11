@@ -121,7 +121,7 @@ defmodule Mint.HTTP do
   > gets logged by using the `Logger` API and Erlang's `:logger` module.
   """
 
-  alias Mint.{Types, TunnelProxy, UnsafeProxy}
+  alias Mint.{SOCKSProxy, Types, TunnelProxy, UnsafeProxy}
   alias Mint.Core.{Transport, Util}
 
   @behaviour Mint.Core.Conn
@@ -286,6 +286,8 @@ defmodule Mint.HTTP do
   Once a proxied connection is returned, the proxy is transparent to you and you
   can use the connection like a normal connection.
 
+  With an `:http` or `:https` proxy `scheme`:
+
   If the connection scheme is `:http`, requests are forwarded through the proxy
   in the most compatible way, supporting older proxy servers. Data will be sent
   in clear text.
@@ -305,9 +307,38 @@ defmodule Mint.HTTP do
       this time, `connect/4` returns a `Mint.HTTPError` with reason
       `{:proxy, :tunnel_timeout}`. Defaults to `30_000` (30 seconds).
 
+  ### SOCKS5 proxies
+
+  If the proxy `scheme` is `:socks5`, Mint connects to the proxy over TCP and asks
+  it to open a connection to the host with the SOCKS5 protocol (RFC 1928). This
+  works with both `:http` and `:https` connection schemes. With `:https`, the TLS
+  session to the host runs through the SOCKS5 connection. When `address` is a
+  hostname, it's sent to the proxy unresolved and the proxy does the DNS lookup.
+  The `:proxy_headers` option isn't used. *Available since v1.12.0*.
+
+  The `opts` in a SOCKS5 `:proxy` tuple support:
+
+    * `:username` and `:password` - (strings of 1 to 255 bytes) credentials for
+      username/password authentication (RFC 1929). They must be given together.
+      With them, Mint offers the proxy both username/password and "no
+      authentication", and the proxy picks one. Without them, Mint only offers
+      "no authentication".
+
+    * `:tunnel_timeout` - the maximum time (in milliseconds) to wait for the proxy
+      to complete the SOCKS5 handshake once connected. If it doesn't, `connect/4`
+      returns a `Mint.HTTPError` with reason `{:proxy, :tunnel_timeout}`. Defaults
+      to `30_000` (30 seconds).
+
+    * `:transport_opts` - (keyword) options for the TCP connection to the proxy. See
+      the "Transport options" section below.
+
+  Errors reported by the proxy are returned as a `Mint.HTTPError` with reason
+  `{:proxy, {:socks5, reason}}`. See `Mint.HTTPError` for the possible reasons.
+
   ### Proxying over HTTP/2
 
-  The `:proxy` option always speaks HTTP/1 to the proxy. The connection tunneled
+  With an `:http` or `:https` proxy `scheme`, the `:proxy` option always speaks
+  HTTP/1 to the proxy. The connection tunneled
   *through* the proxy can still be HTTP/2 (negotiated via ALPN), but the `CONNECT`
   exchange with the proxy itself is HTTP/1. Mint doesn't drive an HTTP/2 connection
   to the proxy from `connect/4` on purpose: the benefit of HTTP/2 `CONNECT` is
@@ -477,6 +508,11 @@ defmodule Mint.HTTP do
       proxy = {:https, "myproxy.example.com", 443, []}
       {:ok, conn} = Mint.HTTP.connect(:https, "httpbin.org", 443, proxy: proxy)
 
+  Using a SOCKS5 proxy with username/password authentication:
+
+      proxy = {:socks5, "myproxy.example.com", 1080, username: "user", password: "pass"}
+      {:ok, conn} = Mint.HTTP.connect(:https, "httpbin.org", 443, proxy: proxy)
+
   Forcing the connection to be an HTTP/2 connection:
 
       {:ok, conn} = Mint.HTTP.connect(:https, "httpbin.org", 443, protocols: [:http2])
@@ -491,6 +527,9 @@ defmodule Mint.HTTP do
           {:ok, t()} | {:error, Types.error()}
   def connect(scheme, address, port, opts \\ []) do
     case Keyword.fetch(opts, :proxy) do
+      {:ok, {:socks5, _proxy_address, _proxy_port, _proxy_opts} = proxy} ->
+        SOCKSProxy.connect(proxy, {scheme, address, port, opts})
+
       {:ok, {proxy_scheme, proxy_address, proxy_port, proxy_opts}} ->
         case Util.scheme_to_transport(scheme) do
           Transport.TCP ->
