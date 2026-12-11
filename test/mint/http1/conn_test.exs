@@ -1148,10 +1148,12 @@ defmodule Mint.HTTP1Test do
              )
   end
 
-  for {name, final_response} <- [
-        {"a final", "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"},
-        {"a 101", "HTTP/1.1 101 Switching Protocols\r\nupgrade: foo\r\n\r\n"},
-        {"an HTTP/1.0 keep-alive", "HTTP/1.0 200 OK\r\nconnection: keep-alive\r\n\r\n"}
+  for {name, final_response, reason} <- [
+        {"a final", "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n", :unprocessed},
+        {"a 101", "HTTP/1.1 101 Switching Protocols\r\nupgrade: foo\r\n\r\n",
+         :connection_upgraded},
+        {"an HTTP/1.0 keep-alive", "HTTP/1.0 200 OK\r\nconnection: keep-alive\r\n\r\n",
+         :unprocessed}
       ] do
     test "connection: close in an informational response closes after #{name} response",
          %{conn: conn} do
@@ -1169,7 +1171,7 @@ defmodule Mint.HTTP1Test do
                {:status, ^ref1, _},
                {:headers, ^ref1, _},
                {:done, ^ref1},
-               {:error, ^ref2, %HTTPError{reason: :unprocessed}}
+               {:error, ^ref2, %HTTPError{reason: unquote(reason)}}
              ] = responses
 
       refute HTTP1.open?(conn)
@@ -1282,6 +1284,23 @@ defmodule Mint.HTTP1Test do
 
     assert {:error, _conn, %HTTPError{reason: {:unexpected_data, ^data}}, []} =
              HTTP1.stream(conn, {:tcp, conn.socket, data})
+  end
+
+  test "requests pipelined behind a 101 response with connection: close get no response",
+       %{conn: conn} do
+    {:ok, conn, ref1} = HTTP1.request(conn, "GET", "/", [], nil)
+    {:ok, conn, ref2} = HTTP1.request(conn, "POST", "/", [], "order")
+
+    response =
+      "HTTP/1.1 101 Switching Protocols\r\nupgrade: foo\r\nconnection: upgrade, close\r\n\r\n"
+
+    assert {:ok, _conn,
+            [
+              {:status, ^ref1, 101},
+              {:headers, ^ref1, _},
+              {:done, ^ref1},
+              {:error, ^ref2, %HTTPError{reason: :connection_upgraded}}
+            ]} = HTTP1.stream(conn, {:tcp, conn.socket, response})
   end
 
   test "a streaming request pipelined behind a 101 response can't stream its body",

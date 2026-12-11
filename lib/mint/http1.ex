@@ -1226,6 +1226,12 @@ defmodule Mint.HTTP1 do
   # The server doesn't process any requests after one it answers with
   # "Connection: close" (RFC 9112 section 9.6), so the queued requests can be
   # retried. Otherwise the server might have processed them before closing.
+  # After a 101 response the server might have processed them as part of the
+  # protocol it switched to.
+  defp queued_request_error(_conn, %{status: 101}) do
+    wrap_error(:connection_upgraded)
+  end
+
   defp queued_request_error(conn, request) do
     if "close" in request.connection do
       wrap_error(:unprocessed)
