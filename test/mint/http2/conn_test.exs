@@ -2141,7 +2141,10 @@ defmodule Mint.HTTP2Test do
           "x\0foo",
           "x:foo",
           "x\x7Ffoo",
-          "x\xC3\xA4"
+          "x\xC3\xA4",
+          "x/test",
+          "x\"foo",
+          "x{foo}"
         ] do
       test "an invalid header name #{inspect(name)} returns an error", %{conn: conn} do
         assert {:error, %HTTP2{} = conn, error} =

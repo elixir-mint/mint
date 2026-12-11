@@ -1951,9 +1951,10 @@ defmodule Mint.HTTP2 do
     Enum.each(trailers, fn {name, value} -> validate_request_field!(conn, name, value) end)
   end
 
+  # RFC 9110 5.1: field-name = token.
   defp validate_request_field!(conn, name, value) do
     cond do
-      not valid_field_name?(name) ->
+      not valid_field_name?(name) or not token_chars?(name) ->
         throw({:mint, conn, wrap_error({:invalid_header_name, name})})
 
       not valid_field_value?(value) ->
