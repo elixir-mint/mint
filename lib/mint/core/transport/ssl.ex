@@ -340,7 +340,7 @@ defmodule Mint.Core.Transport.SSL do
       :hostname when inet6? ->
         # Try inet6 first, then fall back to the defaults provided by
         # ssl/gen_tcp if connection fails.
-        case :ssl.connect(address, port, [:inet6 | opts], timeout) do
+        case :ssl.connect(address, port, Mint.Core.Util.put_address_family(opts, :inet6), timeout) do
           {:ok, sslsocket} ->
             {:ok, sslsocket}
 

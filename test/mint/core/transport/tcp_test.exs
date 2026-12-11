@@ -129,6 +129,23 @@ defmodule Mint.Core.Transport.TCPTest do
       assert {:ok, _server_socket} = Task.await(task)
     end
 
+    test "connects with inet6: true and the socket backend" do
+      {:ok, listen_socket} = :gen_tcp.listen(0, [:inet, ip: {127, 0, 0, 1}, active: false])
+      {:ok, port} = :inet.port(listen_socket)
+
+      task = Task.async(fn -> :gen_tcp.accept(listen_socket) end)
+
+      assert {:ok, _socket} =
+               TCP.connect("localhost", port,
+                 inet_backend: :socket,
+                 inet6: true,
+                 active: false,
+                 timeout: 1000
+               )
+
+      assert {:ok, _server_socket} = Task.await(task)
+    end
+
     test "returns the connection error for IP literals instead of a lookup error" do
       v6_port = closed_port(:inet6, {0, 0, 0, 0, 0, 0, 0, 1})
       v4_port = closed_port(:inet, {127, 0, 0, 1})

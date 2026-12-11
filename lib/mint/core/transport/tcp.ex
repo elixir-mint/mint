@@ -43,7 +43,12 @@ defmodule Mint.Core.Transport.TCP do
       :hostname when inet6? ->
         # Try inet6 first, then fall back to the defaults provided by
         # gen_tcp if connection fails.
-        case :gen_tcp.connect(address, port, [:inet6 | opts], timeout) do
+        case :gen_tcp.connect(
+               address,
+               port,
+               Mint.Core.Util.put_address_family(opts, :inet6),
+               timeout
+             ) do
           {:ok, socket} ->
             {:ok, socket}
 
