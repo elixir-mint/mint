@@ -119,6 +119,27 @@ defmodule Mint.HTTP2Test do
     end
 
     @tag :no_connection
+    test "client closes the socket when the server sends GOAWAY as the first frame",
+         %{server_port: port, server_socket_task: server_socket_task} do
+      assert {:ok, %HTTP2{} = conn} =
+               HTTP2.connect(:https, "localhost", port,
+                 transport_opts: [verify: :verify_none],
+                 mode: :passive
+               )
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert :ok = TestServer.perform_http2_handshake(server_socket)
+
+      frame = goaway(last_stream_id: 0, error_code: :no_error, debug_data: "")
+      :ok = :ssl.send(server_socket, [Frame.encode(frame)])
+
+      assert {:error, conn, error, []} = HTTP2.recv(conn, 0, 1000)
+      assert_http2_error error, {:server_closed_connection, :no_error, ""}
+
+      assert {:error, :closed} = conn |> HTTP2.get_socket() |> :ssl.connection_information()
+    end
+
+    @tag :no_connection
     test "client deals with server sending PING as the first frame",
          %{server_port: port, server_socket_task: server_socket_task} do
       assert {:ok, %HTTP2{} = conn} =

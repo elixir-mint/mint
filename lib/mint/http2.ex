@@ -2038,6 +2038,7 @@ defmodule Mint.HTTP2 do
         conn.state == :handshaking and type == :goaway ->
           goaway(error_code: error_code, debug_data: debug_data) = frame
           error = wrap_error({:server_closed_connection, error_code, debug_data})
+          _ = conn.transport.close(conn.socket)
           throw({:mint, %{conn | state: :closed, closed_reason: :goaway}, error, []})
 
         conn.state == :handshaking and type != :settings ->
