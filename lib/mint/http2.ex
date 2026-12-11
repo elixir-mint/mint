@@ -857,7 +857,7 @@ defmodule Mint.HTTP2 do
   def cancel_request(%__MODULE__{} = conn, request_ref) when is_reference(request_ref) do
     case Map.fetch(conn.ref_to_stream_id, request_ref) do
       {:ok, stream_id} ->
-        conn = close_stream!(conn, stream_id, _error_code = :cancel)
+        conn = close_stream!(conn, stream_id, _error_code = :cancel, &send!/2)
         {:ok, conn}
 
       :error ->
@@ -1131,7 +1131,7 @@ defmodule Mint.HTTP2 do
         frames = maybe_refill_stream([], released_conn, stream_id)
 
         try do
-          {:ok, send_refills(released_conn, frames)}
+          {:ok, send_refills(released_conn, frames, &send!/2)}
         catch
           # The WINDOW_UPDATE wasn't sent, so the bytes stay unreleased and the
           # caller can release them again.
@@ -2279,9 +2279,9 @@ defmodule Mint.HTTP2 do
     send_refills(conn, frames)
   end
 
-  defp send_refills(conn, frames) do
+  defp send_refills(conn, frames, send \\ &send_while_reading!/2) do
     if frames != [] and open?(conn, :read) do
-      conn = send!(conn, Enum.map(frames, &Frame.encode/1))
+      conn = send.(conn, Enum.map(frames, &Frame.encode/1))
       apply_refills(conn, frames)
     else
       conn
@@ -2712,7 +2712,7 @@ defmodule Mint.HTTP2 do
     else
       conn = apply_server_settings(conn, params)
       frame = settings(flags: set_flags(:settings, [:ack]), params: [])
-      conn = send!(conn, Frame.encode(frame))
+      conn = send_while_reading!(conn, Frame.encode(frame))
       {conn, responses}
     end
   end
@@ -2961,7 +2961,7 @@ defmodule Mint.HTTP2 do
   defp reset_promised_stream(conn, promised_stream_id, error_code) do
     if open?(conn, :read) do
       rst_stream_frame = rst_stream(stream_id: promised_stream_id, error_code: error_code)
-      send!(conn, Frame.encode(rst_stream_frame))
+      send_while_reading!(conn, Frame.encode(rst_stream_frame))
     else
       conn
     end
@@ -3111,7 +3111,7 @@ defmodule Mint.HTTP2 do
       handle_ping_ack(conn, opaque_data, responses)
     else
       ack = Frame.ping(stream_id: 0, flags: set_flags(:ping, [:ack]), opaque_data: opaque_data)
-      conn = send!(conn, Frame.encode(ack))
+      conn = send_while_reading!(conn, Frame.encode(ack))
       {conn, responses}
     end
   end
@@ -3316,7 +3316,7 @@ defmodule Mint.HTTP2 do
   end
 
   # Reason is either an error code or `remote_end_stream`
-  defp close_stream!(conn, stream_id, reason) do
+  defp close_stream!(conn, stream_id, reason, send \\ &send_while_reading!/2) do
     stream = Map.fetch!(conn.streams, stream_id)
 
     conn =
@@ -3331,7 +3331,7 @@ defmodule Mint.HTTP2 do
         open?(conn, :read) ->
           error_code = if reason == :remote_end_stream, do: :no_error, else: reason
           rst_stream_frame = rst_stream(stream_id: stream_id, error_code: error_code)
-          send!(conn, Frame.encode(rst_stream_frame))
+          send.(conn, Frame.encode(rst_stream_frame))
 
         # If the connection is already closed, no-op
         true ->
@@ -3396,6 +3396,19 @@ defmodule Mint.HTTP2 do
 
       {:error, reason} ->
         throw({:mint, conn, reason})
+    end
+  end
+
+  # Sends a reply to frames received from the server. The server can close the
+  # socket right after its last frames, so the reply can fail to send while the
+  # frames received with it are still to be returned. A failed send on a closed
+  # socket is ignored then: the remaining frames are handled, and the closed
+  # socket is reported when it's read.
+  defp send_while_reading!(conn, bytes) do
+    case conn.transport.send(conn.socket, bytes) do
+      :ok -> conn
+      {:error, %TransportError{reason: :closed}} -> conn
+      {:error, reason} -> throw({:mint, conn, reason})
     end
   end
 

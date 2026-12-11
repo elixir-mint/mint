@@ -769,6 +769,266 @@ defmodule Mint.HTTP2Test do
       assert HTTP2.open_request_count(conn) == 0
     end
 
+    @tag :with_transport_mock
+    @tag connect_options: [
+           connection_window_size: 100_000,
+           receive_window_update_threshold: 40_000,
+           client_settings: [initial_window_size: 100_000]
+         ]
+    test "with GOAWAY with :no_error a WINDOW_UPDATE that fails to send keeps the response",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id, data: chunk)
+      last_frame = data(stream_id: stream_id, data: chunk, flags: set_flags(:data, [:end_stream]))
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(
+                 conn,
+                 [
+                   goaway(last_stream_id: stream_id, error_code: :no_error, debug_data: ""),
+                   {:headers, stream_id, [{":status", "200"}], [:end_headers]}
+                 ] ++ frames ++ [last_frame]
+               )
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, []} | rest] = responses
+      assert rest == List.duplicate({:data, ref, chunk}, 6) ++ [{:done, ref}]
+
+      assert HTTP2.open?(conn, :read)
+      assert HTTP2.open_request_count(conn) == 0
+    end
+
+    @tag :with_transport_mock
+    test "with GOAWAY with :no_error a RST_STREAM that fails to send keeps the response",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 goaway(last_stream_id: stream_id, error_code: :no_error, debug_data: ""),
+                 {:headers, stream_id, [{":status", "200"}, {"content-length", "1"}],
+                  [:end_headers]},
+                 data(stream_id: stream_id, data: "hi", flags: set_flags(:data, []))
+               ])
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, _}, {:error, ^ref, error}] = responses
+      assert_http2_error error, {:protocol_error, _debug_data}
+
+      assert HTTP2.open?(conn, :read)
+      assert HTTP2.open_request_count(conn) == 0
+    end
+
+    @tag :with_transport_mock
+    @tag connect_options: [
+           connection_window_size: 100_000,
+           receive_window_update_threshold: 40_000,
+           client_settings: [initial_window_size: 100_000]
+         ]
+    test "with GOAWAY with an error code a WINDOW_UPDATE that fails to send still returns the error",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..6, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:error, %HTTP2{} = conn, error, responses} =
+               stream_frames(
+                 conn,
+                 [
+                   goaway(
+                     last_stream_id: stream_id,
+                     error_code: :internal_error,
+                     debug_data: "x"
+                   ),
+                   {:headers, stream_id, [{":status", "200"}], [:end_headers]}
+                 ] ++ frames
+               )
+
+      assert_http2_error error, {:server_closed_connection, :internal_error, "x"}
+      assert [{:status, ^ref, 200}, {:headers, ^ref, []} | rest] = responses
+      assert rest == List.duplicate({:data, ref, chunk}, 6)
+
+      assert HTTP2.open_request_count(conn) == 1
+    end
+
+    @tag :with_transport_mock
+    @tag connect_options: [
+           connection_window_size: 100_000,
+           receive_window_update_threshold: 40_000,
+           client_settings: [initial_window_size: 100_000]
+         ]
+    test "with GOAWAY with :no_error and a WINDOW_UPDATE that fails to send, the closed socket " <>
+           "is reported for the streams still open",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref1} = open_request(conn)
+      {conn, _ref2} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id1), headers(stream_id: stream_id2)]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id1, data: chunk)
+
+      last_frame =
+        data(stream_id: stream_id1, data: chunk, flags: set_flags(:data, [:end_stream]))
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(
+                 conn,
+                 [
+                   goaway(last_stream_id: stream_id2, error_code: :no_error, debug_data: ""),
+                   {:headers, stream_id1, [{":status", "200"}], [:end_headers]}
+                 ] ++ frames ++ [last_frame]
+               )
+
+      assert [{:status, ^ref1, 200}, {:headers, ^ref1, []} | rest] = responses
+      assert rest == List.duplicate({:data, ref1, chunk}, 6) ++ [{:done, ref1}]
+      assert HTTP2.open_request_count(conn) == 1
+
+      assert {:error, %HTTP2{} = conn, error, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+      assert_transport_error error, :closed
+      refute HTTP2.open?(conn, :read)
+    end
+
+    @tag :with_transport_mock
+    test "a PING ACK that fails to send keeps the response received after it", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref1} = open_request(conn)
+      {conn, _ref2} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id1), headers()]
+
+      assert {:ok, %HTTP2{} = conn, [{:status, ^ref1, 200}, {:headers, ^ref1, []}]} =
+               stream_frames(conn, [{:headers, stream_id1, [{":status", "200"}], [:end_headers]}])
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 ping(opaque_data: <<0::64>>),
+                 data(
+                   stream_id: stream_id1,
+                   data: "hello",
+                   flags: set_flags(:data, [:end_stream])
+                 )
+               ])
+
+      assert responses == [{:data, ref1, "hello"}, {:done, ref1}]
+      assert HTTP2.open_request_count(conn) == 1
+
+      assert {:error, %HTTP2{} = conn, error, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+      assert_transport_error error, :closed
+      refute HTTP2.open?(conn, :read)
+    end
+
+    @tag :with_transport_mock
+    test "a SETTINGS ACK that fails to send keeps the response received after it",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref1} = open_request(conn)
+      {conn, _ref2} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id1), headers()]
+
+      assert {:ok, %HTTP2{} = conn, [{:status, ^ref1, 200}, {:headers, ^ref1, []}]} =
+               stream_frames(conn, [{:headers, stream_id1, [{":status", "200"}], [:end_headers]}])
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 settings(params: []),
+                 data(
+                   stream_id: stream_id1,
+                   data: "hello",
+                   flags: set_flags(:data, [:end_stream])
+                 )
+               ])
+
+      assert responses == [{:data, ref1, "hello"}, {:done, ref1}]
+      assert HTTP2.open_request_count(conn) == 1
+
+      assert {:error, %HTTP2{} = conn, error, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+      assert_transport_error error, :closed
+      refute HTTP2.open?(conn, :read)
+    end
+
+    @tag :with_transport_mock
+    @tag connect_options: [
+           connection_window_size: 100_000,
+           receive_window_update_threshold: 40_000,
+           client_settings: [initial_window_size: 100_000]
+         ]
+    test "a WINDOW_UPDATE that fails to send keeps the response", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref1} = open_request(conn)
+      {conn, _ref2} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id1), headers()]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id1, data: chunk)
+
+      last_frame =
+        data(stream_id: stream_id1, data: chunk, flags: set_flags(:data, [:end_stream]))
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(
+                 conn,
+                 [{:headers, stream_id1, [{":status", "200"}], [:end_headers]}] ++
+                   frames ++ [last_frame]
+               )
+
+      assert [{:status, ^ref1, 200}, {:headers, ^ref1, []} | rest] = responses
+      assert rest == List.duplicate({:data, ref1, chunk}, 6) ++ [{:done, ref1}]
+      assert HTTP2.open_request_count(conn) == 1
+
+      assert {:error, %HTTP2{} = conn, error, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+      assert_transport_error error, :closed
+      refute HTTP2.open?(conn, :read)
+    end
+
     test "with GOAWAY followed by another GOAWAY then the error reason is from the last GOAWAY",
          %{conn: conn} do
       assert {:error, %HTTP2{} = conn, error, []} =
