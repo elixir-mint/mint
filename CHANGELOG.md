@@ -1,5 +1,56 @@
 # Changelog
 
+## v1.12.0
+
+This is a minor version bump. Please do upgrade from 1.11.x versions as it contains fixes for six recently-published CVEs. TCP and TLS connections now have a default `send_timeout` of 30 seconds, the default cipher list no longer includes the RFC 7540 blocklisted and CCM_8 cipher suites, and a trust store that holds only an end-entity certificate that isn't self-signed no longer trusts that certificate's server (the connection fails with `unknown_ca`, as with `:ssl`).
+
+### Security
+
+  * Use only CA or self-signed certificates within their validity from the trust store as anchors in the default `partial_chain` handler, and never the server's own certificate. Previously, a client whose `:cacertfile` or `:cacerts` contained an end-entity certificate accepted a server holding that certificate's key for any hostname. Trust stores given as `:public_key.cacerts_get/0` records are now matched too. This is a fix for **CVE-2026-144982** (GitHub advisory [GHSA-7hwx-r6jm-pwgw](https://github.com/elixir-mint/mint/security/advisories/GHSA-7hwx-r6jm-pwgw)).
+  * Keep an HTTP/2 header block split over `CONTINUATION` frames as one copied binary in `Mint.HTTP2`. Previously, every fragment larger than 64 bytes kept the whole socket read it arrived in alive, letting a malicious server make one connection hold hundreds of megabytes before `max_header_list_size` was reached. This is a fix for **CVE-2026-140329** (GitHub advisory [GHSA-3c5g-5rm7-34j5](https://github.com/elixir-mint/mint/security/advisories/GHSA-3c5g-5rm7-34j5)).
+  * Don't parse an incomplete HTTP/1 response line again on every read in `Mint.HTTP1`. Previously, a malicious server sending a status line, header or trailer line, or chunk-size line a few bytes at a time, or a header folded over many lines, made the client spend CPU time quadratic in the line's length. This is a fix for **CVE-2026-134902** (GitHub advisory [GHSA-jcq9-7987-wwqq](https://github.com/elixir-mint/mint/security/advisories/GHSA-jcq9-7987-wwqq)).
+  * Set a default `send_timeout` of 30 seconds with `send_timeout_close: true` on TCP and TLS connections, and close the connection when a send times out. Previously, a malicious HTTP/2 server that flooded PING frames and stopped reading blocked the caller forever in the PING acknowledgement, past the timeout given to `Mint.HTTP.recv/3`. This is a fix for **CVE-2026-143856** (GitHub advisory [GHSA-vw3q-mhhx-gfrp](https://github.com/elixir-mint/mint/security/advisories/GHSA-vw3q-mhhx-gfrp)).
+  * Collect repeated HTTP/1 `connection` and `transfer-encoding` header lines in linear time in `Mint.HTTP1`. Previously, a malicious server could make the client spend CPU time quadratic in the number of such lines, repeatable through 1xx responses. This is a fix for **CVE-2026-144881** (GitHub advisory [GHSA-qvvf-x7rf-h74h](https://github.com/elixir-mint/mint/security/advisories/GHSA-qvvf-x7rf-h74h)).
+  * Don't format the `content-length` value into the error for an HTTP/2 body shorter than it in `Mint.HTTP2`. Previously, a malicious server could make the client spend CPU time quadratic in the length of a huge `content-length` value. This is a fix for **CVE-2026-142018** (GitHub advisory [GHSA-c7px-qp85-wqm6](https://github.com/elixir-mint/mint/security/advisories/GHSA-c7px-qp85-wqm6)).
+
+### New features
+
+  * Support SOCKS5 proxies with `proxy: {:socks5, host, port, opts}`.
+  * Add manual refill of HTTP/2 stream receive windows with `stream_window_refill: :manual` and `Mint.HTTP2.refill_window/3`.
+  * Add `:closed_reason` to `Mint.HTTPError` for closed connections.
+  * Add `Mint.HTTP2.handshaking?/1`.
+
+### Bug Fixes and Improvements
+
+  * Remove the RFC 7540 blocklisted and CCM_8 cipher suites from the default cipher list.
+  * Read a `:cacertfile` again after its contents change.
+  * Connect to IP literals using their own address family, and keep `:inet_backend` first in the socket options.
+  * Reject proxy target hosts that contain URI delimiters.
+  * Accept transfer codings other than `chunked` with parameters in HTTP/1 `Transfer-Encoding`, and treat an empty `Transfer-Encoding` list as no transfer codings.
+  * Ignore a malformed `Transfer-Encoding` in HTTP/1 responses to HEAD requests, 204 and 304 responses, and 2xx responses to `CONNECT`.
+  * Combine the `Transfer-Encoding` fields of a streamed HTTP/1 request body and append `chunked` to the last one when it isn't already among the codings.
+  * Close the HTTP/1 connection after the final response when a 1xx response carries `Connection: close`.
+  * Fail HTTP/1 requests pipelined behind a 101 response with `:connection_upgraded`.
+  * Return an error instead of raising for invalid trailers in `Mint.HTTP1.stream_request_body/3`.
+  * Reject empty HTTP/1 request methods and header names, and CR or LF in request targets when `:skip_target_validation` is set.
+  * Don't add `content-length` to an HTTP/1 request body sent with a `transfer-encoding` that ends in `chunked`.
+  * Validate HTTP/2 request methods, targets and header fields.
+  * Reset HTTP/2 server pushes for other origins.
+  * Treat a 204 response to an HTTP/2 `CONNECT` request as an established tunnel.
+  * Accept HTTP/2 header blocks split over `CONTINUATION` frames that are larger than `max_header_list_size` on the wire but decode to a header list within it.
+  * Cap the HTTP/2 encoding table at 4096 bytes.
+  * Log HTTP/2 frames of unknown type instead of crashing when `:log` is enabled, and reject one as the server's first frame.
+  * Enforce the HTTP/2 receive flow-control windows.
+  * Keep sending HTTP/2 `WINDOW_UPDATE` and `RST_STREAM` frames after a graceful `GOAWAY`, so responses larger than the remaining window complete.
+  * Return the HTTP/2 responses received in the same read when Mint's reply to the server (a PING or SETTINGS acknowledgement, `WINDOW_UPDATE` or `RST_STREAM`) fails because the server closed the socket.
+  * Allow ending an HTTP/2 request body when the send window is negative, and never return a negative value from `request_body_window/2`.
+  * Refill HTTP/2 stream windows after lowering `initial_window_size` with `put_settings/2`.
+  * Count only the increment sent when growing an HTTP/2 receive window with `Mint.HTTP2.set_window_size/3`, so the server doesn't run out of window during a download.
+  * Return the server's `header_table_size` from `Mint.HTTP2.get_server_setting/2`.
+  * Close the HTTP/2 socket when the server answers the preface with `GOAWAY`, when the server closes the connection, when a send finds the socket closed, and when a connect option is invalid.
+  * Check the negotiated protocol when upgrading to HTTP/2 over TLS through a proxy.
+  * Split iodata HTTP/2 request bodies without concatenating binaries.
+
 ## v1.11.0
 
 This is a minor version bump with *no breaking changes*. Please do upgrade from 1.10.x versions as it contains fixes for three recently-published CVEs.
