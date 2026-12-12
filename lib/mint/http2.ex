@@ -244,6 +244,7 @@ defmodule Mint.HTTP2 do
 
     # Settings that the server communicates to the client.
     server_settings: %{
+      header_table_size: 4096,
       enable_push: true,
       max_concurrent_streams: 100,
       initial_window_size: @default_window_size,
@@ -661,9 +662,10 @@ defmodule Mint.HTTP2 do
     conn = send!(conn, payload)
     {:ok, conn, ref}
   catch
-    :throw, {:mint, _conn, reason} ->
-      # The stream is invalid and "_conn" may be tracking it, so we return the original connection instead.
-      {:error, conn, reason}
+    :throw, {:mint, failed_conn, reason} ->
+      # The stream is invalid and "failed_conn" may be tracking it, so we return the original
+      # connection instead, closed if sending found the socket closed.
+      {:error, keep_closed_state(conn, failed_conn), reason}
   end
 
   @doc """
@@ -701,9 +703,10 @@ defmodule Mint.HTTP2 do
         {:error, conn, wrap_error(:unknown_request_to_stream)}
     end
   catch
-    :throw, {:mint, _conn, reason} ->
-      # The stream is invalid and "_conn" may be tracking it, so we return the original connection instead.
-      {:error, conn, reason}
+    :throw, {:mint, failed_conn, reason} ->
+      # The stream is invalid and "failed_conn" may be tracking it, so we return the original
+      # connection instead, closed if sending found the socket closed.
+      {:error, keep_closed_state(conn, failed_conn), reason}
   end
 
   @doc """
@@ -858,7 +861,7 @@ defmodule Mint.HTTP2 do
   def cancel_request(%__MODULE__{} = conn, request_ref) when is_reference(request_ref) do
     case Map.fetch(conn.ref_to_stream_id, request_ref) do
       {:ok, stream_id} ->
-        conn = close_stream!(conn, stream_id, _error_code = :cancel)
+        conn = close_stream!(conn, stream_id, _error_code = :cancel, &send!/2)
         {:ok, conn}
 
       :error ->
@@ -1132,7 +1135,7 @@ defmodule Mint.HTTP2 do
         frames = maybe_refill_stream([], released_conn, stream_id)
 
         try do
-          {:ok, send_refills(released_conn, frames)}
+          {:ok, send_refills(released_conn, frames, &send!/2)}
         catch
           # The WINDOW_UPDATE wasn't sent, so the bytes stay unreleased and the
           # caller can release them again.
@@ -1333,8 +1336,6 @@ defmodule Mint.HTTP2 do
     connection_window_size =
       Keyword.get(opts, :connection_window_size, @default_connection_window_size)
 
-    validate_window_size!(:connection_window_size, connection_window_size)
-
     receive_window_update_threshold =
       Keyword.get(
         opts,
@@ -1342,15 +1343,23 @@ defmodule Mint.HTTP2 do
         @default_receive_window_update_threshold
       )
 
-    validate_receive_window_update_threshold!(receive_window_update_threshold)
     client_settings_params = Keyword.get(opts, :client_settings, [])
+
+    try do
+      validate_window_size!(:connection_window_size, connection_window_size)
+      validate_receive_window_update_threshold!(receive_window_update_threshold)
+      validate_client_settings!(client_settings_params)
+    rescue
+      error in ArgumentError ->
+        _ = transport.close(socket)
+        reraise error, __STACKTRACE__
+    end
 
     client_settings_params =
       client_settings_params
       |> Keyword.put_new(:initial_window_size, @default_stream_window_size)
       |> Keyword.put_new(:max_header_list_size, @default_max_header_list_size)
 
-    validate_client_settings!(client_settings_params)
     # If the port is the default for the scheme, don't add it to the :authority pseudo-header
     uri_host = Util.uri_host(hostname)
 
@@ -1362,16 +1371,22 @@ defmodule Mint.HTTP2 do
       end
 
     unless mode in [:active, :passive] do
+      _ = transport.close(socket)
+
       raise ArgumentError,
             "the :mode option must be either :active or :passive, got: #{inspect(mode)}"
     end
 
     unless is_boolean(log?) do
+      _ = transport.close(socket)
+
       raise ArgumentError,
             "the :log option must be a boolean, got: #{inspect(log?)}"
     end
 
     unless stream_window_refill in [:auto, :manual] do
+      _ = transport.close(socket)
+
       raise ArgumentError,
             "the :stream_window_refill option must be either :auto or :manual, got: " <>
               inspect(stream_window_refill)
@@ -1477,12 +1492,23 @@ defmodule Mint.HTTP2 do
   @doc since: "1.8.0"
   @impl true
   def request_body_window(%__MODULE__{} = conn, ref) do
-    min(get_window_size(conn, :connection), get_window_size(conn, {:request, ref}))
+    # A send window is negative when the server lowers SETTINGS_INITIAL_WINDOW_SIZE
+    # by more than the credit the stream has left (RFC 9113 6.9.2).
+    max(min(get_window_size(conn, :connection), get_window_size(conn, {:request, ref})), 0)
   end
 
   ## Helpers
 
+  defp keep_closed_state(conn, %__MODULE__{state: :closed} = failed_conn) do
+    %{conn | state: :closed, closed_reason: failed_conn.closed_reason}
+  end
+
+  defp keep_closed_state(conn, _failed_conn) do
+    conn
+  end
+
   defp handle_closed(conn) do
+    _ = conn.transport.close(conn.socket)
     conn = %{conn | state: :closed, closed_reason: conn.closed_reason || :remote_closed}
 
     if conn.open_client_stream_count > 0 or conn.open_server_stream_count > 0 do
@@ -1704,6 +1730,12 @@ defmodule Mint.HTTP2 do
     data_size = IO.iodata_length(data)
 
     cond do
+      # An empty DATA frame with END_STREAM can be sent without flow-control
+      # credit (RFC 9113 6.9.1), and a send window can be negative after the
+      # server lowers SETTINGS_INITIAL_WINDOW_SIZE (RFC 9113 6.9.2).
+      data_size == 0 and :end_stream in enabled_flags ->
+        encode_data_chunk(conn, stream_id, data, enabled_flags)
+
       data_size > stream.send_window_size ->
         throw(
           {:mint, conn, wrap_error({:exceeds_window_size, :request, stream.send_window_size})}
@@ -1950,9 +1982,10 @@ defmodule Mint.HTTP2 do
     Enum.each(trailers, fn {name, value} -> validate_request_field!(conn, name, value) end)
   end
 
+  # RFC 9110 5.1: field-name = token.
   defp validate_request_field!(conn, name, value) do
     cond do
-      not valid_field_name?(name) ->
+      not valid_field_name?(name) or not token_chars?(name) ->
         throw({:mint, conn, wrap_error({:invalid_header_name, name})})
 
       not valid_field_value?(value) ->
@@ -2035,6 +2068,13 @@ defmodule Mint.HTTP2 do
     # Unknown frames MUST be ignored:
     # https://datatracker.ietf.org/doc/html/rfc7540#section-4.1
     # RFC 9113 5.5: unless they appear in the middle of a header block.
+    # RFC 9113 3.4: the server's first frame must be SETTINGS, whatever the type of
+    # the frame it sends instead.
+    if conn.state == :handshaking do
+      debug_data = "received invalid frame unknown during handshake"
+      send_connection_error!(conn, :protocol_error, debug_data)
+    end
+
     if conn.headers_being_processed do
       debug_data =
         "headers are streaming but got an extension frame instead of a CONTINUATION frame"
@@ -2058,6 +2098,7 @@ defmodule Mint.HTTP2 do
         conn.state == :handshaking and type == :goaway ->
           goaway(error_code: error_code, debug_data: debug_data) = frame
           error = wrap_error({:server_closed_connection, error_code, debug_data})
+          _ = conn.transport.close(conn.socket)
           throw({:mint, %{conn | state: :closed, closed_reason: :goaway}, error, []})
 
         conn.state == :handshaking and type != :settings ->
@@ -2175,6 +2216,33 @@ defmodule Mint.HTTP2 do
         :manual -> byte_size(data)
       end
 
+    # RFC 9113 6.9 lets a receiver treat DATA past the receive window it
+    # advertised as a FLOW_CONTROL_ERROR. A stream error still counts the frame
+    # against the connection window, so that one is checked first. A stream
+    # window can be negative after we lower SETTINGS_INITIAL_WINDOW_SIZE
+    # (RFC 9113 6.9.2), and DATA without payload doesn't count against it.
+    if window_size_increment > conn.receive_window_remaining do
+      debug_data = "DATA frame exceeds the connection receive window"
+      send_connection_error!(conn, :flow_control_error, debug_data)
+    end
+
+    {conn, responses} =
+      case Map.fetch(conn.streams, stream_id) do
+        {:ok, stream}
+        when window_size_increment > 0 and
+               window_size_increment > stream.receive_window_remaining ->
+          assert_stream_in_state(conn, stream, [:open, :half_closed_local])
+          conn = close_stream!(conn, stream.id, :flow_control_error)
+
+          error =
+            wrap_error({:flow_control_error, "DATA frame exceeds the stream receive window"})
+
+          {conn, [{:error, stream.ref, error} | responses]}
+
+        _other ->
+          {conn, responses}
+      end
+
     conn =
       if window_size_increment > 0 do
         refill_client_windows(conn, stream_id, window_size_increment, unreleased_size)
@@ -2265,9 +2333,9 @@ defmodule Mint.HTTP2 do
     send_refills(conn, frames)
   end
 
-  defp send_refills(conn, frames) do
-    if frames != [] and open?(conn) do
-      conn = send!(conn, Enum.map(frames, &Frame.encode/1))
+  defp send_refills(conn, frames, send \\ &send_while_reading!/2) do
+    if frames != [] and open?(conn, :read) do
+      conn = send.(conn, Enum.map(frames, &Frame.encode/1))
       apply_refills(conn, frames)
     else
       conn
@@ -2698,7 +2766,7 @@ defmodule Mint.HTTP2 do
     else
       conn = apply_server_settings(conn, params)
       frame = settings(flags: set_flags(:settings, [:ack]), params: [])
-      conn = send!(conn, Frame.encode(frame))
+      conn = send_while_reading!(conn, Frame.encode(frame))
       {conn, responses}
     end
   end
@@ -2707,7 +2775,8 @@ defmodule Mint.HTTP2 do
     Enum.reduce(server_settings, conn, fn
       # RFC 7541 4.2: the encoder can use less than the size the server allows.
       {:header_table_size, header_table_size}, conn ->
-        update_in(conn.encode_table, &HPAX.resize(&1, min(header_table_size, 4096)))
+        conn = update_in(conn.encode_table, &HPAX.resize(&1, min(header_table_size, 4096)))
+        put_in(conn.server_settings.header_table_size, header_table_size)
 
       # RFC 9113 6.5.2: a server must not set SETTINGS_ENABLE_PUSH to 1.
       {:enable_push, true}, conn ->
@@ -2764,20 +2833,37 @@ defmodule Mint.HTTP2 do
     @valid_client_settings -- [:initial_window_size, :header_table_size]
 
   defp apply_client_settings(conn, client_settings) do
-    Enum.reduce(client_settings, conn, fn
-      {:initial_window_size, initial_window_size}, conn ->
-        update_client_initial_window_size(conn, initial_window_size)
+    old_iws = conn.client_settings.initial_window_size
 
-      {:header_table_size, header_table_size}, conn ->
-        conn = update_in(conn.decode_table, &HPAX.protocol_resize(&1, header_table_size))
-        put_in(conn.client_settings.header_table_size, header_table_size)
+    conn =
+      Enum.reduce(client_settings, conn, fn
+        {:initial_window_size, initial_window_size}, conn ->
+          update_client_initial_window_size(conn, initial_window_size)
 
-      {setting, value}, conn when setting in unquote(valid_client_settings_without_iws) ->
-        update_in(conn.client_settings, &%{&1 | setting => value})
+        {:header_table_size, header_table_size}, conn ->
+          conn = update_in(conn.decode_table, &HPAX.protocol_resize(&1, header_table_size))
+          put_in(conn.client_settings.header_table_size, header_table_size)
 
-      {setting, _value}, _conn ->
-        raise "received ack from server for invalid client setting: #{inspect(setting)}}"
-    end)
+        {setting, value}, conn when setting in unquote(valid_client_settings_without_iws) ->
+          update_in(conn.client_settings, &%{&1 | setting => value})
+
+        {setting, _value}, _conn ->
+          raise "received ack from server for invalid client setting: #{inspect(setting)}}"
+      end)
+
+    # A smaller window can leave a stream at or below the refill threshold
+    # without more DATA arriving to trigger the refill.
+    if conn.client_settings.initial_window_size < old_iws do
+      frames =
+        for {stream_id, stream} <- conn.streams,
+            stream.state in [:open, :half_closed_local],
+            reduce: [],
+            do: (frames -> maybe_refill_stream(frames, conn, stream_id))
+
+      send_refills(conn, frames)
+    else
+      conn
+    end
   end
 
   defp update_server_initial_window_size(conn, new_iws) do
@@ -2945,9 +3031,9 @@ defmodule Mint.HTTP2 do
   end
 
   defp reset_promised_stream(conn, promised_stream_id, error_code) do
-    if open?(conn) do
+    if open?(conn, :read) do
       rst_stream_frame = rst_stream(stream_id: promised_stream_id, error_code: error_code)
-      send!(conn, Frame.encode(rst_stream_frame))
+      send_while_reading!(conn, Frame.encode(rst_stream_frame))
     else
       conn
     end
@@ -3030,8 +3116,8 @@ defmodule Mint.HTTP2 do
         "promised request scheme #{inspect(pseudo[":scheme"])} is not the connection's " <>
           "scheme #{inspect(conn.scheme)}"
 
-      normalize_authority(pseudo[":authority"], conn.scheme) !=
-          normalize_authority(conn.authority, conn.scheme) ->
+      normalize_authority(pseudo[":authority"], conn) !=
+          normalize_authority(conn.authority, conn) ->
         "promised request authority #{inspect(pseudo[":authority"])} is not the " <>
           "connection's authority #{inspect(conn.authority)}"
 
@@ -3041,11 +3127,18 @@ defmodule Mint.HTTP2 do
   end
 
   # Hosts are case-insensitive and an explicit default port names the same origin as
-  # no port (RFC 3986 6.2.2.1 and 6.2.3).
-  defp normalize_authority(authority, scheme) do
-    authority
-    |> String.downcase(:ascii)
-    |> String.replace_suffix(":#{URI.default_port(scheme)}", "")
+  # no port (RFC 3986 6.2.2.1 and 6.2.3). The connection's authority has no port when
+  # the connection is on the scheme's default port, and only then is the default port
+  # removed from the end of the authority.
+  defp normalize_authority(authority, conn) do
+    authority = String.downcase(authority, :ascii)
+    default_port = URI.default_port(conn.scheme)
+
+    if conn.port == default_port do
+      String.replace_suffix(authority, ":#{default_port}", "")
+    else
+      authority
+    end
   end
 
   defp validate_promised_fields([], pseudo, _regular?), do: {:ok, pseudo}
@@ -3097,7 +3190,7 @@ defmodule Mint.HTTP2 do
       handle_ping_ack(conn, opaque_data, responses)
     else
       ack = Frame.ping(stream_id: 0, flags: set_flags(:ping, [:ack]), opaque_data: opaque_data)
-      conn = send!(conn, Frame.encode(ack))
+      conn = send_while_reading!(conn, Frame.encode(ack))
       {conn, responses}
     end
   end
@@ -3302,7 +3395,7 @@ defmodule Mint.HTTP2 do
   end
 
   # Reason is either an error code or `remote_end_stream`
-  defp close_stream!(conn, stream_id, reason) do
+  defp close_stream!(conn, stream_id, reason, send \\ &send_while_reading!/2) do
     stream = Map.fetch!(conn.streams, stream_id)
 
     conn =
@@ -3314,10 +3407,10 @@ defmodule Mint.HTTP2 do
 
         # We send a RST_STREAM with the given error code so that we move the
         # stream to the :closed state (that is, we remove it).
-        open?(conn) ->
+        open?(conn, :read) ->
           error_code = if reason == :remote_end_stream, do: :no_error, else: reason
           rst_stream_frame = rst_stream(stream_id: stream_id, error_code: error_code)
-          send!(conn, Frame.encode(rst_stream_frame))
+          send.(conn, Frame.encode(rst_stream_frame))
 
         # If the connection is already closed, no-op
         true ->
@@ -3378,10 +3471,24 @@ defmodule Mint.HTTP2 do
         conn
 
       {:error, %TransportError{reason: :closed} = error} ->
+        _ = transport.close(socket)
         throw({:mint, %{conn | state: :closed, closed_reason: :remote_closed}, error})
 
       {:error, reason} ->
         throw({:mint, conn, reason})
+    end
+  end
+
+  # Sends a reply to frames received from the server. The server can close the
+  # socket right after its last frames, so the reply can fail to send while the
+  # frames received with it are still to be returned. A failed send on a closed
+  # socket is ignored then: the remaining frames are handled, and the closed
+  # socket is reported when it's read.
+  defp send_while_reading!(conn, bytes) do
+    case conn.transport.send(conn.socket, bytes) do
+      :ok -> conn
+      {:error, %TransportError{reason: :closed}} -> conn
+      {:error, reason} -> throw({:mint, conn, reason})
     end
   end
 

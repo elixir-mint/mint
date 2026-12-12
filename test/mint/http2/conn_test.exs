@@ -119,6 +119,27 @@ defmodule Mint.HTTP2Test do
     end
 
     @tag :no_connection
+    test "client closes the socket when the server sends GOAWAY as the first frame",
+         %{server_port: port, server_socket_task: server_socket_task} do
+      assert {:ok, %HTTP2{} = conn} =
+               HTTP2.connect(:https, "localhost", port,
+                 transport_opts: [verify: :verify_none],
+                 mode: :passive
+               )
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert :ok = TestServer.perform_http2_handshake(server_socket)
+
+      frame = goaway(last_stream_id: 0, error_code: :no_error, debug_data: "")
+      :ok = :ssl.send(server_socket, [Frame.encode(frame)])
+
+      assert {:error, conn, error, []} = HTTP2.recv(conn, 0, 1000)
+      assert_http2_error error, {:server_closed_connection, :no_error, ""}
+
+      assert {:error, :closed} = conn |> HTTP2.get_socket() |> :ssl.connection_information()
+    end
+
+    @tag :no_connection
     test "client deals with server sending PING as the first frame",
          %{server_port: port, server_socket_task: server_socket_task} do
       assert {:ok, %HTTP2{} = conn} =
@@ -135,6 +156,28 @@ defmodule Mint.HTTP2Test do
 
       assert {:error, conn, error, _responses = []} = HTTP2.recv(conn, 0, 1000)
       assert_http2_error error, {:protocol_error, "received invalid frame ping during handshake"}
+      refute HTTP2.open?(conn)
+    end
+
+    @tag :no_connection
+    test "client deals with server sending a frame of unknown type as the first frame",
+         %{server_port: port, server_socket_task: server_socket_task} do
+      assert {:ok, %HTTP2{} = conn} =
+               HTTP2.connect(:https, "localhost", port,
+                 transport_opts: [verify: :verify_none],
+                 mode: :passive
+               )
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert :ok = TestServer.perform_http2_handshake(server_socket)
+
+      :ok = :ssl.send(server_socket, HTTP2.Frame.encode_raw(0x0C, 0, 0, <<0, 3, "foo">>))
+
+      assert {:error, conn, error, _responses = []} = HTTP2.recv(conn, 0, 1000)
+
+      assert_http2_error error,
+                         {:protocol_error, "received invalid frame unknown during handshake"}
+
       refute HTTP2.open?(conn)
     end
 
@@ -317,7 +360,8 @@ defmodule Mint.HTTP2Test do
   describe "connect/4" do
     @describetag :no_connection
 
-    test "raises an error if the :log option is not a boolean", %{server_port: port} do
+    test "raises an error if the :log option is not a boolean and closes the socket",
+         %{server_port: port, server_socket_task: server_socket_task} do
       message = "the :log option must be a boolean, got: \"not a boolean\""
 
       assert_raise ArgumentError, message, fn ->
@@ -326,9 +370,13 @@ defmodule Mint.HTTP2Test do
           transport_opts: [verify: :verify_none]
         )
       end
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
     end
 
-    test "raises an error if the :mode option is not :active or :passive", %{server_port: port} do
+    test "raises an error if the :mode option is not :active or :passive and closes the socket",
+         %{server_port: port, server_socket_task: server_socket_task} do
       message = "the :mode option must be either :active or :passive, got: :invalid"
 
       assert_raise ArgumentError, message, fn ->
@@ -337,10 +385,14 @@ defmodule Mint.HTTP2Test do
           transport_opts: [verify: :verify_none]
         )
       end
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
     end
 
-    test "raises an error if the client :max_header_list_size setting is :infinity",
-         %{server_port: port} do
+    test "raises an error if the client :max_header_list_size setting is :infinity " <>
+           "and closes the socket",
+         %{server_port: port, server_socket_task: server_socket_task} do
       message = ":max_header_list_size must be an integer, got: :infinity"
 
       assert_raise ArgumentError, message, fn ->
@@ -349,6 +401,22 @@ defmodule Mint.HTTP2Test do
           transport_opts: [verify: :verify_none]
         )
       end
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
+    end
+
+    test "raises an error if the client settings aren't a keyword list and closes the socket",
+         %{server_port: port, server_socket_task: server_socket_task} do
+      assert_raise ArgumentError, "settings must be a keyword list", fn ->
+        HTTP2.connect(:https, "localhost", port,
+          client_settings: %{initial_window_size: 100_000},
+          transport_opts: [verify: :verify_none]
+        )
+      end
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
     end
 
     test "closes the transport socket if anything goes wrong during the setup",
@@ -683,14 +751,329 @@ defmodule Mint.HTTP2Test do
       assert [{:status, ^ref, 200}, {:headers, ^ref, []}, {:data, ^ref, "hello"}, {:done, ^ref}] =
                responses
 
-      # the client would normally send two window_updates and a rst_stream, but since the
-      # connection is now read-only, it should send nothing
+      # The body leaves the receive windows above the refill threshold and the
+      # stream is closed on both sides, so there's nothing to send.
       assert_recv_frames []
 
       assert HTTP2.open_request_count(conn) == 0
 
       refute HTTP2.open?(conn, :write)
       assert HTTP2.open?(conn, :read)
+    end
+
+    @tag connect_options: [
+           connection_window_size: 100_000,
+           receive_window_update_threshold: 40_000,
+           client_settings: [initial_window_size: 100_000]
+         ]
+    test "with GOAWAY with :no_error the client keeps refilling the receive windows",
+         %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..6, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 goaway(last_stream_id: stream_id, error_code: :no_error, debug_data: ""),
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]} | frames
+               ])
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, []} | _data] = responses
+
+      assert_recv_frames [
+        window_update(stream_id: 0, window_size_increment: 60_000),
+        window_update(stream_id: ^stream_id, window_size_increment: 60_000)
+      ]
+
+      assert {:ok, %HTTP2{} = conn, [{:data, ^ref, ^chunk}, {:done, ^ref}]} =
+               stream_frames(conn, [
+                 data(stream_id: stream_id, data: chunk, flags: set_flags(:data, [:end_stream]))
+               ])
+
+      assert HTTP2.open_request_count(conn) == 0
+    end
+
+    test "with GOAWAY with :no_error the client still resets streams", %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 goaway(last_stream_id: stream_id, error_code: :no_error, debug_data: ""),
+                 {:headers, stream_id, [{":status", "200"}, {"content-length", "1"}],
+                  [:end_headers]},
+                 data(stream_id: stream_id, data: "hi", flags: set_flags(:data, []))
+               ])
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, _}, {:error, ^ref, error}] = responses
+      assert_http2_error error, {:protocol_error, _debug_data}
+
+      assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :protocol_error)]
+      assert HTTP2.open_request_count(conn) == 0
+    end
+
+    @tag :with_transport_mock
+    @tag connect_options: [
+           connection_window_size: 100_000,
+           receive_window_update_threshold: 40_000,
+           client_settings: [initial_window_size: 100_000]
+         ]
+    test "with GOAWAY with :no_error a WINDOW_UPDATE that fails to send keeps the response",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id, data: chunk)
+      last_frame = data(stream_id: stream_id, data: chunk, flags: set_flags(:data, [:end_stream]))
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(
+                 conn,
+                 [
+                   goaway(last_stream_id: stream_id, error_code: :no_error, debug_data: ""),
+                   {:headers, stream_id, [{":status", "200"}], [:end_headers]}
+                 ] ++ frames ++ [last_frame]
+               )
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, []} | rest] = responses
+      assert rest == List.duplicate({:data, ref, chunk}, 6) ++ [{:done, ref}]
+
+      assert HTTP2.open?(conn, :read)
+      assert HTTP2.open_request_count(conn) == 0
+    end
+
+    @tag :with_transport_mock
+    test "with GOAWAY with :no_error a RST_STREAM that fails to send keeps the response",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 goaway(last_stream_id: stream_id, error_code: :no_error, debug_data: ""),
+                 {:headers, stream_id, [{":status", "200"}, {"content-length", "1"}],
+                  [:end_headers]},
+                 data(stream_id: stream_id, data: "hi", flags: set_flags(:data, []))
+               ])
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, _}, {:error, ^ref, error}] = responses
+      assert_http2_error error, {:protocol_error, _debug_data}
+
+      assert HTTP2.open?(conn, :read)
+      assert HTTP2.open_request_count(conn) == 0
+    end
+
+    @tag :with_transport_mock
+    @tag connect_options: [
+           connection_window_size: 100_000,
+           receive_window_update_threshold: 40_000,
+           client_settings: [initial_window_size: 100_000]
+         ]
+    test "with GOAWAY with an error code a WINDOW_UPDATE that fails to send still returns the error",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..6, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:error, %HTTP2{} = conn, error, responses} =
+               stream_frames(
+                 conn,
+                 [
+                   goaway(
+                     last_stream_id: stream_id,
+                     error_code: :internal_error,
+                     debug_data: "x"
+                   ),
+                   {:headers, stream_id, [{":status", "200"}], [:end_headers]}
+                 ] ++ frames
+               )
+
+      assert_http2_error error, {:server_closed_connection, :internal_error, "x"}
+      assert [{:status, ^ref, 200}, {:headers, ^ref, []} | rest] = responses
+      assert rest == List.duplicate({:data, ref, chunk}, 6)
+
+      assert HTTP2.open_request_count(conn) == 1
+    end
+
+    @tag :with_transport_mock
+    @tag connect_options: [
+           connection_window_size: 100_000,
+           receive_window_update_threshold: 40_000,
+           client_settings: [initial_window_size: 100_000]
+         ]
+    test "with GOAWAY with :no_error and a WINDOW_UPDATE that fails to send, the closed socket " <>
+           "is reported for the streams still open",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref1} = open_request(conn)
+      {conn, _ref2} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id1), headers(stream_id: stream_id2)]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id1, data: chunk)
+
+      last_frame =
+        data(stream_id: stream_id1, data: chunk, flags: set_flags(:data, [:end_stream]))
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(
+                 conn,
+                 [
+                   goaway(last_stream_id: stream_id2, error_code: :no_error, debug_data: ""),
+                   {:headers, stream_id1, [{":status", "200"}], [:end_headers]}
+                 ] ++ frames ++ [last_frame]
+               )
+
+      assert [{:status, ^ref1, 200}, {:headers, ^ref1, []} | rest] = responses
+      assert rest == List.duplicate({:data, ref1, chunk}, 6) ++ [{:done, ref1}]
+      assert HTTP2.open_request_count(conn) == 1
+
+      assert {:error, %HTTP2{} = conn, error, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+      assert_transport_error error, :closed
+      refute HTTP2.open?(conn, :read)
+    end
+
+    @tag :with_transport_mock
+    test "a PING ACK that fails to send keeps the response received after it", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref1} = open_request(conn)
+      {conn, _ref2} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id1), headers()]
+
+      assert {:ok, %HTTP2{} = conn, [{:status, ^ref1, 200}, {:headers, ^ref1, []}]} =
+               stream_frames(conn, [{:headers, stream_id1, [{":status", "200"}], [:end_headers]}])
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 ping(opaque_data: <<0::64>>),
+                 data(
+                   stream_id: stream_id1,
+                   data: "hello",
+                   flags: set_flags(:data, [:end_stream])
+                 )
+               ])
+
+      assert responses == [{:data, ref1, "hello"}, {:done, ref1}]
+      assert HTTP2.open_request_count(conn) == 1
+
+      assert {:error, %HTTP2{} = conn, error, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+      assert_transport_error error, :closed
+      refute HTTP2.open?(conn, :read)
+    end
+
+    @tag :with_transport_mock
+    test "a SETTINGS ACK that fails to send keeps the response received after it",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref1} = open_request(conn)
+      {conn, _ref2} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id1), headers()]
+
+      assert {:ok, %HTTP2{} = conn, [{:status, ^ref1, 200}, {:headers, ^ref1, []}]} =
+               stream_frames(conn, [{:headers, stream_id1, [{":status", "200"}], [:end_headers]}])
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 settings(params: []),
+                 data(
+                   stream_id: stream_id1,
+                   data: "hello",
+                   flags: set_flags(:data, [:end_stream])
+                 )
+               ])
+
+      assert responses == [{:data, ref1, "hello"}, {:done, ref1}]
+      assert HTTP2.open_request_count(conn) == 1
+
+      assert {:error, %HTTP2{} = conn, error, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+      assert_transport_error error, :closed
+      refute HTTP2.open?(conn, :read)
+    end
+
+    @tag :with_transport_mock
+    @tag connect_options: [
+           connection_window_size: 100_000,
+           receive_window_update_threshold: 40_000,
+           client_settings: [initial_window_size: 100_000]
+         ]
+    test "a WINDOW_UPDATE that fails to send keeps the response", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref1} = open_request(conn)
+      {conn, _ref2} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id1), headers()]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id1, data: chunk)
+
+      last_frame =
+        data(stream_id: stream_id1, data: chunk, flags: set_flags(:data, [:end_stream]))
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(
+                 conn,
+                 [{:headers, stream_id1, [{":status", "200"}], [:end_headers]}] ++
+                   frames ++ [last_frame]
+               )
+
+      assert [{:status, ^ref1, 200}, {:headers, ^ref1, []} | rest] = responses
+      assert rest == List.duplicate({:data, ref1, chunk}, 6) ++ [{:done, ref1}]
+      assert HTTP2.open_request_count(conn) == 1
+
+      assert {:error, %HTTP2{} = conn, error, []} = HTTP2.stream(conn, {:ssl_closed, conn.socket})
+      assert_transport_error error, :closed
+      refute HTTP2.open?(conn, :read)
     end
 
     test "with GOAWAY followed by another GOAWAY then the error reason is from the last GOAWAY",
@@ -843,6 +1226,21 @@ defmodule Mint.HTTP2Test do
       assert error.closed_reason == :remote_closed
     end
 
+    @tag :with_transport_mock
+    test "the socket is closed when a PING finds it closed", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:error, %HTTP2{} = conn, error} = HTTP2.ping(conn)
+      assert_transport_error error, :closed
+
+      refute HTTP2.open?(conn)
+      assert {:error, :closed} = conn |> HTTP2.get_socket() |> :ssl.connection_information()
+    end
+
     test "the :closed error says the server violated the protocol", %{conn: conn} do
       max_window_increment = 2_147_483_647
 
@@ -974,6 +1372,55 @@ defmodule Mint.HTTP2Test do
       assert HTTP2.open_request_count(conn) == 1
       assert HTTP2.open?(conn)
       assert HTTP2.get_window_size(conn, :connection) == expected_window_size
+    end
+
+    @tag :with_transport_mock
+    test "when the socket is closed on request", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      expected_window_size = HTTP2.get_window_size(conn, :connection)
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:error, %HTTP2{} = conn, error} = HTTP2.request(conn, "GET", "/", [], "XX")
+      assert_transport_error error, :closed
+
+      refute HTTP2.open?(conn)
+      assert {:error, :closed} = conn |> HTTP2.get_socket() |> :ssl.connection_information()
+      assert HTTP2.open_request_count(conn) == 0
+      assert HTTP2.get_window_size(conn, :connection) == expected_window_size
+
+      assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :remote_closed
+    end
+
+    @tag :with_transport_mock
+    test "when the socket is closed on stream request body", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, ref} = open_request(conn, :stream)
+
+      assert_recv_frames [headers()]
+
+      expected_window_size = HTTP2.get_window_size(conn, :connection)
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:closed)}
+      end)
+
+      assert {:error, %HTTP2{} = conn, error} = HTTP2.stream_request_body(conn, ref, "XX")
+      assert_transport_error error, :closed
+
+      refute HTTP2.open?(conn)
+      assert {:error, :closed} = conn |> HTTP2.get_socket() |> :ssl.connection_information()
+      assert HTTP2.get_window_size(conn, :connection) == expected_window_size
+
+      assert {:error, _conn, error} = HTTP2.stream_request_body(conn, ref, "XX")
+      assert_http2_error error, :closed
+      assert error.closed_reason == :remote_closed
     end
   end
 
@@ -1756,7 +2203,10 @@ defmodule Mint.HTTP2Test do
           "x\0foo",
           "x:foo",
           "x\x7Ffoo",
-          "x\xC3\xA4"
+          "x\xC3\xA4",
+          "x/test",
+          "x\"foo",
+          "x{foo}"
         ] do
       test "an invalid header name #{inspect(name)} returns an error", %{conn: conn} do
         assert {:error, %HTTP2{} = conn, error} =
@@ -2881,7 +3331,9 @@ defmodule Mint.HTTP2Test do
       other_origins = [
         {"https", "example.com"},
         {"https", "localhost:1"},
-        {"http", conn.authority}
+        {"http", conn.authority},
+        {"https", "#{conn.authority}:443"},
+        {"https", <<0xFF>> <> conn.authority}
       ]
 
       frames =
@@ -2902,12 +3354,16 @@ defmodule Mint.HTTP2Test do
       assert_recv_frames [
         rst_stream(stream_id: 2, error_code: :protocol_error),
         rst_stream(stream_id: 4, error_code: :protocol_error),
-        rst_stream(stream_id: 6, error_code: :protocol_error)
+        rst_stream(stream_id: 6, error_code: :protocol_error),
+        rst_stream(stream_id: 8, error_code: :protocol_error),
+        rst_stream(stream_id: 10, error_code: :protocol_error)
       ]
 
       refute Map.has_key?(conn.streams, 2)
       refute Map.has_key?(conn.streams, 4)
       refute Map.has_key?(conn.streams, 6)
+      refute Map.has_key?(conn.streams, 8)
+      refute Map.has_key?(conn.streams, 10)
       assert HTTP2.open?(conn)
     end
 
@@ -2915,7 +3371,7 @@ defmodule Mint.HTTP2Test do
            "and an explicit default port",
          %{conn: conn} do
       # The authority of a connection on the scheme's default port has no port.
-      conn = %{conn | authority: "localhost"}
+      conn = %{conn | port: 443, authority: "localhost"}
       {conn, ref} = open_request(conn)
 
       assert_recv_frames [headers(stream_id: stream_id)]
@@ -3650,6 +4106,73 @@ defmodule Mint.HTTP2Test do
       refute HTTP2.open?(conn)
     end
 
+    @tag connect_options: [
+           stream_window_refill: :manual,
+           client_settings: [initial_window_size: 20_000]
+         ]
+    test "server sends DATA past the stream receive window", %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      # The data of the last frame fits in the 10_000 bytes left in the stream
+      # window, but its pad length byte and padding don't.
+      chunk = String.duplicate("a", 10_000)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]},
+                 data(stream_id: stream_id, data: chunk),
+                 data(
+                   stream_id: stream_id,
+                   data: String.duplicate("a", 9_900),
+                   padding: String.duplicate("p", 100)
+                 )
+               ])
+
+      assert [
+               {:status, ^ref, 200},
+               {:headers, ^ref, []},
+               {:data, ^ref, ^chunk},
+               {:error, ^ref, error}
+             ] =
+               responses
+
+      assert_http2_error error, {:flow_control_error, debug_data}
+      assert debug_data =~ "exceeds the stream receive window"
+
+      assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :flow_control_error)]
+
+      assert HTTP2.open?(conn)
+      assert HTTP2.open_request_count(conn) == 0
+      assert conn.receive_window_remaining == 16 * 1024 * 1024 - 20_001
+    end
+
+    @tag connect_options: [connection_window_size: 65_535, receive_window_update_threshold: 1]
+    test "server sends DATA past the connection receive window", %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      chunk = String.duplicate("a", 16_384)
+      frames = for _ <- 1..4, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:error, %HTTP2{} = conn, error, responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]} | frames
+               ])
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, []} | data] = responses
+      assert data == List.duplicate({:data, ref, chunk}, 3)
+
+      assert_http2_error error, {:flow_control_error, debug_data}
+      assert debug_data =~ "exceeds the connection receive window"
+
+      assert_recv_frames [goaway(error_code: :flow_control_error)]
+
+      refute HTTP2.open?(conn)
+    end
+
     test "server sends invalid WINDOW_UPDATE with 0 window size increment", %{conn: conn} do
       assert {:error, %HTTP2{} = conn, error, _responses = []} =
                stream_frames(conn, [window_update(stream_id: 0, window_size_increment: 0)])
@@ -3816,6 +4339,22 @@ defmodule Mint.HTTP2Test do
       assert HTTP2.request_body_window(conn, ref) == initial_send_window - byte_size(body_chunk)
     end
 
+    test "request_body_window/2 doesn't go below zero when the server lowers its window",
+         %{conn: conn} do
+      {conn, ref} = open_request(conn, :stream)
+      assert {:ok, conn} = HTTP2.stream_request_body(conn, ref, "0123456789")
+
+      assert_recv_frames [headers(), data()]
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [settings(params: [initial_window_size: 0])])
+
+      assert_recv_frames [settings()]
+
+      assert HTTP2.get_window_size(conn, {:request, ref}) == -10
+      assert HTTP2.request_body_window(conn, ref) == 0
+    end
+
     test "request_body_window/2 raises if the request is not found", %{conn: conn} do
       assert_raise ArgumentError, ~r/request with request reference .+ was not found/, fn ->
         HTTP2.request_body_window(conn, make_ref())
@@ -3934,21 +4473,25 @@ defmodule Mint.HTTP2Test do
       assert conn.receive_window_remaining == 65_535
     end
 
-    test "rejects a :connection_window_size below the spec minimum" do
-      assert_raise ArgumentError, ~r/:connection_window_size/, fn ->
-        HTTP2.initiate(:https, self(), "localhost", 443, connection_window_size: 1024)
-      end
-    end
+    for {name, option, value} <- [
+          {"a :connection_window_size below the spec minimum", :connection_window_size, 1024},
+          {"a :connection_window_size above 2^31-1", :connection_window_size, 2_147_483_648},
+          {"a non-positive :receive_window_update_threshold", :receive_window_update_threshold, 0}
+        ] do
+      @tag :no_connection
+      test "rejects #{name} and closes the socket",
+           %{server_port: port, server_socket_task: server_socket_task} do
+        option = unquote(option)
 
-    test "rejects a :connection_window_size above 2^31-1" do
-      assert_raise ArgumentError, ~r/:connection_window_size/, fn ->
-        HTTP2.initiate(:https, self(), "localhost", 443, connection_window_size: 2_147_483_648)
-      end
-    end
+        assert_raise ArgumentError, ~r/#{inspect(option)}/, fn ->
+          HTTP2.connect(:https, "localhost", port, [
+            {:transport_opts, [verify: :verify_none]},
+            {option, unquote(value)}
+          ])
+        end
 
-    test "rejects a non-positive :receive_window_update_threshold" do
-      assert_raise ArgumentError, ~r/:receive_window_update_threshold/, fn ->
-        HTTP2.initiate(:https, self(), "localhost", 443, receive_window_update_threshold: 0)
+        assert {:ok, server_socket} = Task.await(server_socket_task)
+        assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
       end
     end
   end
@@ -3959,6 +4502,64 @@ defmodule Mint.HTTP2Test do
                    receive_window_update_threshold: 40_000,
                    client_settings: [initial_window_size: 100_000]
                  ]
+
+    test "lowering the initial window size refills a stream left at the threshold",
+         %{conn: conn} do
+      {conn, _ref} = open_request(conn)
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      # 50_000 bytes consumed leave 50_000 bytes of the stream window, above the
+      # 40_000 threshold. Lowering the window by 50_000 leaves the server none.
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:ok, %HTTP2{} = conn, _responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]} | frames
+               ])
+
+      assert_recv_frames []
+
+      {:ok, conn} = HTTP2.put_settings(conn, initial_window_size: 50_000)
+      assert_recv_frames [settings(params: [initial_window_size: 50_000])]
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [settings(flags: set_flags(:settings, [:ack]), params: [])])
+
+      assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 50_000)]
+      assert conn.streams[stream_id].receive_window_remaining == 50_000
+    end
+
+    @tag :with_transport_mock
+    test "the settings after a lower initial window size are applied before the refill is sent",
+         %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      {conn, _ref} = open_request(conn)
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:ok, %HTTP2{} = conn, _responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]} | frames
+               ])
+
+      {:ok, conn} = HTTP2.put_settings(conn, initial_window_size: 50_000, enable_push: false)
+      assert_recv_frames [settings(params: [initial_window_size: 50_000, enable_push: false])]
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:econnreset)}
+      end)
+
+      assert {:error, %HTTP2{} = conn, error, []} =
+               stream_frames(conn, [settings(flags: set_flags(:settings, [:ack]), params: [])])
+
+      assert_transport_error error, :econnreset
+      assert HTTP2.get_client_setting(conn, :initial_window_size) == 50_000
+      assert HTTP2.get_client_setting(conn, :enable_push) == false
+    end
 
     test "padding of DATA frames counts towards the receive windows", %{conn: conn} do
       {conn, _ref} = open_request(conn)
@@ -4115,6 +4716,34 @@ defmodule Mint.HTTP2Test do
                    client_settings: [initial_window_size: 100_000],
                    stream_window_refill: :manual
                  ]
+
+    test "lowering the initial window size refills a released stream left at the threshold",
+         %{conn: conn} do
+      {conn, ref} = open_request(conn)
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      chunk = String.duplicate("a", 10_000)
+      frames = for _ <- 1..5, do: data(stream_id: stream_id, data: chunk)
+
+      assert {:ok, %HTTP2{} = conn, _responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]} | frames
+               ])
+
+      # The 50_000 bytes left in the stream window are above the 40_000
+      # threshold, so releasing the body sends nothing yet.
+      assert {:ok, conn} = HTTP2.refill_window(conn, ref, 50_000)
+      assert_recv_frames []
+
+      {:ok, conn} = HTTP2.put_settings(conn, initial_window_size: 50_000)
+      assert_recv_frames [settings(params: [initial_window_size: 50_000])]
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [settings(flags: set_flags(:settings, [:ack]), params: [])])
+
+      assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 50_000)]
+      assert conn.streams[stream_id].receive_window_remaining == 50_000
+    end
 
     test "holds back the stream refill until the body is released and refills the connection",
          %{conn: conn} do
@@ -4350,10 +4979,17 @@ defmodule Mint.HTTP2Test do
     end
 
     @tag :no_connection
-    test "rejects an invalid :stream_window_refill option" do
+    test "rejects an invalid :stream_window_refill option and closes the socket",
+         %{server_port: port, server_socket_task: server_socket_task} do
       assert_raise ArgumentError, ~r/:stream_window_refill/, fn ->
-        HTTP2.initiate(:https, self(), "localhost", 443, stream_window_refill: :sometimes)
+        HTTP2.connect(:https, "localhost", port,
+          transport_opts: [verify: :verify_none],
+          stream_window_refill: :sometimes
+        )
       end
+
+      assert {:ok, server_socket} = Task.await(server_socket_task)
+      assert {:error, :closed} = :ssl.recv(server_socket, 0, 1000)
     end
   end
 
@@ -4524,6 +5160,7 @@ defmodule Mint.HTTP2Test do
       assert server.decode_table.max_table_size == 4096
       assert server.decode_table.size <= 4096
 
+      assert HTTP2.get_server_setting(conn, :header_table_size) == 65_536
       assert HTTP2.open?(conn)
     end
 
@@ -4551,14 +5188,49 @@ defmodule Mint.HTTP2Test do
       assert {:ok, %HTTP2{} = conn, []} =
                stream_frames(conn, [settings(flags: set_flags(:settings, [:ack]), params: [])])
 
+      # The 2 bytes of credit left are below the threshold, so the stream is
+      # refilled right away.
+      assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 6)]
       assert conn.streams[stream_id].receive_window_size == 8
-      assert conn.streams[stream_id].receive_window_remaining == 2
+      assert conn.streams[stream_id].receive_window_remaining == 8
 
       assert {:ok, %HTTP2{} = conn, [{:data, ^ref, "12"}]} =
                stream_frames(conn, [data(stream_id: stream_id, data: "12")])
 
       assert conn.streams[stream_id].receive_window_remaining == 8
-      assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 8)]
+      assert_recv_frames [window_update(stream_id: ^stream_id, window_size_increment: 2)]
+    end
+
+    @tag connect_options: [
+           stream_window_refill: :manual,
+           client_settings: [initial_window_size: 16]
+         ]
+    test "an empty DATA frame is accepted on a stream whose receive window is negative",
+         %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      assert {:ok, %HTTP2{} = conn, _responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}], [:end_headers]},
+                 data(stream_id: stream_id, data: "1234567890")
+               ])
+
+      {:ok, conn} = HTTP2.put_settings(conn, initial_window_size: 4)
+      assert_recv_frames [settings(params: [initial_window_size: 4])]
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [settings(flags: set_flags(:settings, [:ack]), params: [])])
+
+      assert conn.streams[stream_id].receive_window_remaining == -6
+
+      assert {:ok, %HTTP2{} = conn, [{:data, ^ref, ""}, {:done, ^ref}]} =
+               stream_frames(conn, [
+                 data(stream_id: stream_id, data: "", flags: set_flags(:data, [:end_stream]))
+               ])
+
+      assert HTTP2.open_request_count(conn) == 0
     end
 
     test "put_settings/2 can be used to send settings to server", %{conn: conn} do
@@ -4965,6 +5637,34 @@ defmodule Mint.HTTP2Test do
       assert HTTP2.open?(conn)
     end
 
+    test "ending a request whose send window is negative", %{conn: conn} do
+      {conn, ref} = open_request(conn, :stream)
+      assert {:ok, conn} = HTTP2.stream_request_body(conn, ref, "0123456789")
+
+      assert_recv_frames [
+        headers(stream_id: stream_id),
+        data(stream_id: stream_id, data: "0123456789")
+      ]
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [settings(params: [initial_window_size: 0])])
+
+      assert_recv_frames [settings(flags: flags)]
+      assert flags == set_flags(:settings, [:ack])
+      assert HTTP2.get_window_size(conn, {:request, ref}) == -10
+
+      assert {:error, %HTTP2{} = conn, error} = HTTP2.stream_request_body(conn, ref, "")
+      assert_http2_error error, {:exceeds_window_size, :request, -10}
+      assert_recv_frames []
+
+      assert {:ok, conn} = HTTP2.stream_request_body(conn, ref, :eof)
+
+      assert_recv_frames [data(stream_id: ^stream_id, data: "", flags: flags)]
+      assert flag_set?(flags, :data, :end_stream)
+
+      assert HTTP2.open?(conn)
+    end
+
     test "streaming a request on a request that wasn't opened with :stream errors out",
          %{conn: conn} do
       {conn, ref} = open_request(conn)
@@ -5217,6 +5917,18 @@ defmodule Mint.HTTP2Test do
     test "closed socket is handled in recv/3", %{conn: conn} do
       :ok = :ssl.shutdown(conn.socket, :read)
       assert {:ok, conn, _responses = []} = HTTP2.recv(conn, 0, 1)
+      refute HTTP2.open?(conn)
+    end
+
+    @tag connect_options: [mode: :passive]
+    @tag :with_transport_mock
+    test "recv/3 closes the socket when the server closes the connection", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+      expect(TransportMock, :close, fn socket -> Transport.SSL.close(socket) end)
+
+      :ok = :ssl.close(server_get_socket())
+
+      assert {:ok, conn, []} = HTTP2.recv(conn, 0, 1000)
       refute HTTP2.open?(conn)
     end
 

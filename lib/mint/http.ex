@@ -1216,11 +1216,13 @@ defmodule Mint.HTTP do
 
   The semantics differ by protocol:
 
-    * In HTTP/2, returns `min(connection_window, stream_window)` — the maximum
-      number of body bytes that can be sent right now without violating flow
-      control. Exceeding this value in a single `DATA` frame would close the
-      connection with a `FLOW_CONTROL_ERROR`. See `Mint.HTTP2.get_window_size/2`
-      for the underlying primitives.
+    * In HTTP/2, returns `min(connection_window, stream_window)`, or `0` when
+      that's negative — the maximum number of body bytes that can be sent
+      right now without violating flow control. A send window is negative when
+      the server lowers `SETTINGS_INITIAL_WINDOW_SIZE` by more than the credit
+      the stream has left. Exceeding this value in a single `DATA` frame would close
+      the connection with a `FLOW_CONTROL_ERROR`. See
+      `Mint.HTTP2.get_window_size/2` for the underlying primitives.
 
     * In HTTP/1, returns `:infinity`. HTTP/1 has no application-level
       flow-control mechanism: any amount of body data is protocol-valid.
