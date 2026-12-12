@@ -219,6 +219,27 @@ defmodule Mint.HTTP1Test do
              HTTP1.stream(conn, {:tcp, conn.socket, "foo: bar\r\nfoo: bar\r\n"})
   end
 
+  for name <- ["connection", "transfer-encoding"] do
+    test "repeated #{name} header lines cost about as much as other header lines",
+         %{port: port} do
+      reductions = fn name ->
+        {:ok, conn} = HTTP1.connect(:http, "localhost", port, max_header_list_size: :infinity)
+        {:ok, conn, _ref} = HTTP1.request(conn, "GET", "/", [], nil)
+
+        response =
+          "HTTP/1.1 200 OK\r\n" <> String.duplicate("#{name}: gzip\r\n", 10_000) <> "\r\n"
+
+        {:reductions, before} = Process.info(self(), :reductions)
+        assert {:ok, conn, _responses} = HTTP1.stream(conn, {:tcp, conn.socket, response})
+        {:reductions, after_stream} = Process.info(self(), :reductions)
+        HTTP1.close(conn)
+        after_stream - before
+      end
+
+      assert reductions.(unquote(name)) < 3 * reductions.("x-nnection")
+    end
+  end
+
   test "header values with control characters are rejected", %{port: port} do
     for value <- ["b\rar", "b\0ar", "b\x7Far", "b\x01ar"], stream_headers <- [false, true] do
       assert {:ok, conn} = HTTP1.connect(:http, "localhost", port, stream_headers: stream_headers)

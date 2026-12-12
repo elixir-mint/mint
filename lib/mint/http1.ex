@@ -1239,14 +1239,14 @@ defmodule Mint.HTTP1 do
 
   defp store_header(%{connection: connection} = request, "connection", value) do
     with {:ok, connection_header} <- Parse.connection_header(value),
-         do: {:ok, %{request | connection: connection ++ connection_header}}
+         do: {:ok, %{request | connection: connection_header ++ connection}}
   end
 
-  # Transfer-Encoding values are kept unparsed, nil meaning there's no such field.
-  # They're only parsed when they decide the framing of the body, so they don't
-  # fail responses that have no body.
+  # Transfer-Encoding values are kept unparsed and in reverse order, nil meaning
+  # there's no such field. They're only parsed when they decide the framing of the
+  # body, so they don't fail responses that have no body.
   defp store_header(%{transfer_encoding: transfer_encoding} = request, "transfer-encoding", value) do
-    {:ok, %{request | transfer_encoding: List.wrap(transfer_encoding) ++ [value]}}
+    {:ok, %{request | transfer_encoding: [value | List.wrap(transfer_encoding)]}}
   end
 
   defp store_header(_request, "content-length", _value) do
@@ -1398,7 +1398,7 @@ defmodule Mint.HTTP1 do
       # chunked. With another final coding, or a Transfer-Encoding field with no
       # codings, it's read until the server closes the connection.
       request.transfer_encoding != nil ->
-        with {:ok, codings} <- transfer_codings(request.transfer_encoding) do
+        with {:ok, codings} <- transfer_codings(Enum.reverse(request.transfer_encoding)) do
           if List.last(codings) == "chunked" do
             {:ok, {:chunked, nil}}
           else
