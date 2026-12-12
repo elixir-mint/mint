@@ -304,6 +304,36 @@ defmodule Mint.Core.Transport.SSLTest do
   end
 
   describe "connect/3" do
+    test "connects when the server closes the connection right after the handshake" do
+      ssl_opts = [
+        certfile: Path.expand("../../../support/mint/certificate.pem", __DIR__),
+        keyfile: Path.expand("../../../support/mint/key.pem", __DIR__),
+        # In TLS 1.2 the server finishes the handshake first, so its close can
+        # reach the client before connect/3 returns.
+        versions: [:"tlsv1.2"],
+        reuseaddr: true,
+        active: false
+      ]
+
+      {:ok, listen_socket} = :ssl.listen(0, ssl_opts)
+      {:ok, {_address, port}} = :ssl.sockname(listen_socket)
+
+      spawn_link(fn ->
+        for _ <- 1..50 do
+          {:ok, socket} = :ssl.transport_accept(listen_socket)
+          {:ok, socket} = :ssl.handshake(socket)
+          :ssl.close(socket)
+        end
+      end)
+
+      for _ <- 1..50 do
+        assert {:ok, socket} =
+                 SSL.connect("localhost", port, verify: :verify_none, timeout: 1000)
+
+        SSL.close(socket)
+      end
+    end
+
     test "can connect to IPv6 addresses" do
       ssl_opts = [
         :inet6,
