@@ -47,6 +47,10 @@ defmodule Mint.HTTP1.Request do
     [Integer.to_string(length, 16), "\r\n", chunk, "\r\n"]
   end
 
+  defp validate_method!("") do
+    throw({:mint, {:invalid_request_method, ""}})
+  end
+
   defp validate_method!(method) do
     _ =
       for <<char <- method>> do
@@ -56,6 +60,10 @@ defmodule Mint.HTTP1.Request do
       end
 
     :ok
+  end
+
+  defp validate_header_name!("") do
+    throw({:mint, {:invalid_header_name, ""}})
   end
 
   defp validate_header_name!(name) do

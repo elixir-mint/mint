@@ -1148,10 +1148,12 @@ defmodule Mint.HTTP1Test do
              )
   end
 
-  for {name, final_response} <- [
-        {"a final", "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"},
-        {"a 101", "HTTP/1.1 101 Switching Protocols\r\nupgrade: foo\r\n\r\n"},
-        {"an HTTP/1.0 keep-alive", "HTTP/1.0 200 OK\r\nconnection: keep-alive\r\n\r\n"}
+  for {name, final_response, reason} <- [
+        {"a final", "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n", :unprocessed},
+        {"a 101", "HTTP/1.1 101 Switching Protocols\r\nupgrade: foo\r\n\r\n",
+         :connection_upgraded},
+        {"an HTTP/1.0 keep-alive", "HTTP/1.0 200 OK\r\nconnection: keep-alive\r\n\r\n",
+         :unprocessed}
       ] do
     test "connection: close in an informational response closes after #{name} response",
          %{conn: conn} do
@@ -1169,7 +1171,7 @@ defmodule Mint.HTTP1Test do
                {:status, ^ref1, _},
                {:headers, ^ref1, _},
                {:done, ^ref1},
-               {:error, ^ref2, %HTTPError{reason: :unprocessed}}
+               {:error, ^ref2, %HTTPError{reason: unquote(reason)}}
              ] = responses
 
       refute HTTP1.open?(conn)
@@ -1282,6 +1284,23 @@ defmodule Mint.HTTP1Test do
 
     assert {:error, _conn, %HTTPError{reason: {:unexpected_data, ^data}}, []} =
              HTTP1.stream(conn, {:tcp, conn.socket, data})
+  end
+
+  test "requests pipelined behind a 101 response with connection: close get no response",
+       %{conn: conn} do
+    {:ok, conn, ref1} = HTTP1.request(conn, "GET", "/", [], nil)
+    {:ok, conn, ref2} = HTTP1.request(conn, "POST", "/", [], "order")
+
+    response =
+      "HTTP/1.1 101 Switching Protocols\r\nupgrade: foo\r\nconnection: upgrade, close\r\n\r\n"
+
+    assert {:ok, _conn,
+            [
+              {:status, ^ref1, 101},
+              {:headers, ^ref1, _},
+              {:done, ^ref1},
+              {:error, ^ref2, %HTTPError{reason: :connection_upgraded}}
+            ]} = HTTP1.stream(conn, {:tcp, conn.socket, response})
   end
 
   test "a streaming request pipelined behind a 101 response can't stream its body",
@@ -1658,6 +1677,49 @@ defmodule Mint.HTTP1Test do
         assert Exception.message(error) ==
                  "the connection is closed (the server's response didn't keep the connection open)"
       end
+    end
+  end
+
+  test "no content-length is added to a body sent with the caller's transfer-encoding",
+       %{conn: conn, server_socket: server_socket} do
+    body = "5\r\nhello\r\n0\r\n\r\n"
+
+    {:ok, _conn, _ref} =
+      HTTP1.request(conn, "POST", "/", [{"transfer-encoding", "chunked"}], body)
+
+    assert receive_request_string(server_socket) ==
+             request_string("""
+             POST / HTTP/1.1
+             host: localhost:#{conn.port}
+             user-agent: #{mint_user_agent()}
+             transfer-encoding: chunked
+
+             \
+             """) <> body
+  end
+
+  for transfer_encoding <- ["gzip", ""] do
+    test "content-length is added to a body sent with transfer-encoding: #{inspect(transfer_encoding)}",
+         %{conn: conn, server_socket: server_socket} do
+      {:ok, _conn, _ref} =
+        HTTP1.request(
+          conn,
+          "POST",
+          "/",
+          [{"transfer-encoding", unquote(transfer_encoding)}],
+          "hello"
+        )
+
+      assert receive_request_string(server_socket) ==
+               request_string("""
+               POST / HTTP/1.1
+               content-length: 5
+               host: localhost:#{conn.port}
+               user-agent: #{mint_user_agent()}
+               transfer-encoding: #{unquote(transfer_encoding)}
+
+               hello\
+               """)
     end
   end
 
@@ -2118,6 +2180,23 @@ defmodule Mint.HTTP1Test do
       end
     end
 
+    test "targets with CR or LF are rejected when target validation is skipped", %{
+      port: port,
+      server_ref: server_ref
+    } do
+      assert {:ok, conn} = HTTP1.connect(:http, "localhost", port, skip_target_validation: true)
+
+      assert_receive {^server_ref, server_socket}
+
+      for target <- ["/a HTTP/1.1\r\nhost: internal\r\n\r\nDELETE /admin", "/a\rb", "/a\nb"] do
+        assert {:error, %Mint.HTTP1{},
+                %Mint.HTTPError{reason: {:invalid_request_target, ^target}}} =
+                 HTTP1.request(conn, "GET", target, [], "")
+      end
+
+      refute_receive {:tcp, ^server_socket, _data}
+    end
+
     test "RST from the server does not leave an open socket" do
       # we need to test passive because in active mode, the VM kills the port automatically
       {:ok, port, server_ref} = TestServer.start()
@@ -2464,6 +2543,22 @@ defmodule Mint.HTTP1Test do
                HTTP1.stream_request_body(conn, ref, {:eof, trailer_headers})
 
       assert %HTTPError{reason: {:unallowed_trailing_header, "Host"}} = error
+    end
+
+    test "sending invalid trailer headers is an error",
+         %{conn: conn, server_socket: server_socket} do
+      {:ok, conn, ref} = HTTP1.request(conn, "POST", "/", [], :stream)
+      _request = receive_request_string(server_socket)
+
+      value = "abc\r\nx-injected: 1"
+
+      assert {:error, conn, %HTTPError{reason: {:invalid_header_value, "x-checksum", ^value}}} =
+               HTTP1.stream_request_body(conn, ref, {:eof, [{"x-checksum", value}]})
+
+      assert {:error, _conn, %HTTPError{reason: {:invalid_header_name, "x checksum"}}} =
+               HTTP1.stream_request_body(conn, ref, {:eof, [{"x checksum", "abc"}]})
+
+      refute_receive {:tcp, ^server_socket, _data}
     end
 
     test "pipeline", %{conn: conn} do

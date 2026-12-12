@@ -697,9 +697,12 @@ defmodule Mint.HTTP do
 
   If you don't set the `content-length` header and you send a body with the request (that
   is, not `nil` and not `:stream`), then Mint will add a default `content-length` header
-  to your request. If you're using HTTP/2 and streaming the request, you may provide the
-  `content-length` header yourself. If you're using HTTP/1, Mint will do chunked
-  transfer-encoding when a content-length is not provided (see `Mint.HTTP1.request/5`).
+  to your request. In HTTP/1, Mint doesn't add it when the last coding in the
+  `transfer-encoding` header you set is `chunked`, since the body is then sent as the
+  chunks you encoded. If you're using HTTP/2 and streaming the request, you may provide
+  the `content-length` header yourself. If you're using HTTP/1 and streaming the request,
+  Mint will do chunked transfer-encoding unless you provide `content-length` or a
+  `transfer-encoding` that includes `chunked` or `identity` (see `Mint.HTTP1.request/5`).
 
   ## CONNECT requests
 

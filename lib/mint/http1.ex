@@ -162,9 +162,9 @@ defmodule Mint.HTTP1 do
        headers in requests will be preserved. The default is to lowercase the headers
        because HTTP/1.1 header names are case-insensitive. *Available since v1.6.0*.
     * `:skip_target_validation` - (boolean) if set to `true` the target of a request
-       will not be validated. You might want this if you deal with non standard-
-       conforming URIs but need to preserve them. The default is to validate the request
-       target. *Available since v1.7.0*.
+       will not be validated, except that a target containing CR or LF is rejected. You
+       might want this if you deal with non standard-conforming URIs but need to preserve
+       them. The default is to validate the request target. *Available since v1.7.0*.
     * `:optional_responses` - (list of atoms) a list of optional responses to return.
       Defaults to `[]`. The allowed values in the list are:
        * `:status_reason`: includes the
@@ -492,6 +492,8 @@ defmodule Mint.HTTP1 do
       {:error, error} ->
         {:error, conn, error}
     end
+  catch
+    {:mint, reason} -> {:error, conn, wrap_error(reason)}
   end
 
   def stream_request_body(%__MODULE__{} = conn, request_ref, _chunk)
@@ -1224,6 +1226,12 @@ defmodule Mint.HTTP1 do
   # The server doesn't process any requests after one it answers with
   # "Connection: close" (RFC 9112 section 9.6), so the queued requests can be
   # retried. Otherwise the server might have processed them before closing.
+  # After a 101 response the server might have processed them as part of the
+  # protocol it switched to.
+  defp queued_request_error(_conn, %{status: 101}) do
+    wrap_error(:connection_upgraded)
+  end
+
   defp queued_request_error(conn, request) do
     if "close" in request.connection do
       wrap_error(:unprocessed)
@@ -1341,7 +1349,14 @@ defmodule Mint.HTTP1 do
 
   defp validate_request_target(target, skip_validation?)
   defp validate_request_target(target, false), do: validate_target(target)
-  defp validate_request_target(_, true), do: :ok
+
+  defp validate_request_target(target, true) do
+    if String.contains?(target, ["\r", "\n"]) do
+      {:error, {:invalid_request_target, target}}
+    else
+      :ok
+    end
+  end
 
   # Percent-encoding is not case sensitive so we have to account for lowercase and uppercase.
   @hex_characters ~c"0123456789abcdefABCDEF"
@@ -1430,11 +1445,22 @@ defmodule Mint.HTTP1 do
     {:ok, headers, :identity}
   end
 
+  # RFC 9112 6.2: a sender must not send Content-Length with Transfer-Encoding,
+  # so a body whose caller's transfer codings end in chunked is taken as already
+  # chunked. Any other body gets Content-Length so that it stays framed.
   defp add_content_length_or_transfer_encoding(headers, body) do
-    length_fun = fn -> body |> IO.iodata_length() |> Integer.to_string() end
+    values = for {_name, "transfer-encoding", value} <- headers, do: value
 
-    {:ok, Headers.put_new_lazy(headers, "Content-Length", "content-length", length_fun),
-     :identity}
+    with {:ok, codings} <- transfer_codings(values),
+         "chunked" <- List.last(codings) do
+      {:ok, headers, :identity}
+    else
+      _other ->
+        length_fun = fn -> body |> IO.iodata_length() |> Integer.to_string() end
+
+        {:ok, Headers.put_new_lazy(headers, "Content-Length", "content-length", length_fun),
+         :identity}
+    end
   end
 
   # Adds chunked as the final transfer coding, after the codings of the last

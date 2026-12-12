@@ -38,6 +38,11 @@ defmodule Mint.HTTP1.RequestTest do
                {:error, {:invalid_header_name, "f oo"}}
     end
 
+    test "empty header name" do
+      assert Request.encode("GET", "/", [{"", "bar"}], nil) ==
+               {:error, {:invalid_header_name, ""}}
+    end
+
     test "invalid header value" do
       assert Request.encode("GET", "/", [{"foo", "bar\r\n"}], nil) ==
                {:error, {:invalid_header_value, "foo", "bar\r\n"}}
@@ -58,6 +63,10 @@ defmodule Mint.HTTP1.RequestTest do
     test "method with a control character is rejected" do
       assert Request.encode("GET\t", "/", [], nil) ==
                {:error, {:invalid_request_method, "GET\t"}}
+    end
+
+    test "empty method is rejected" do
+      assert Request.encode("", "/", [], nil) == {:error, {:invalid_request_method, ""}}
     end
 
     test "custom token method is accepted" do
