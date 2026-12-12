@@ -496,6 +496,9 @@ defmodule Mint.Core.Transport.SSLTest do
     end
 
     @tag :capture_log
+    # Before ssl 11.4 (OTP 28.1), :ssl.clear_pem_cache/0 crashes the :ssl
+    # manager when a cached PEM file was deleted, as other tests here do.
+    @tag skip: SSL.ssl_version() < [11, 4] && ":ssl.clear_pem_cache/0 crashes on deleted files"
     test "reads a :cacertfile again after it is rewritten" do
       trusted = Mint.TestCertificates.pkix_test_chain()
       other = Mint.TestCertificates.pkix_test_chain()
@@ -521,6 +524,9 @@ defmodule Mint.Core.Transport.SSLTest do
     end
 
     @tag :capture_log
+    # Before ssl 11.4 (OTP 28.1), :ssl.clear_pem_cache/0 crashes the :ssl
+    # manager when a cached PEM file was deleted, as other tests here do.
+    @tag skip: SSL.ssl_version() < [11, 4] && ":ssl.clear_pem_cache/0 crashes on deleted files"
     test "reads a :cacertfile again after it is rewritten with the same size and mtime" do
       trusted = Mint.TestCertificates.pkix_test_chain()
       other = Mint.TestCertificates.pkix_test_chain()
