@@ -497,7 +497,8 @@ defmodule Mint.HTTP2 do
       |> Keyword.get(:transport_opts, [])
       |> Keyword.merge(@transport_opts)
 
-    with {:ok, socket} <- transport.upgrade(socket, old_scheme, hostname, port, transport_opts) do
+    with {:ok, socket} <- transport.upgrade(socket, old_scheme, hostname, port, transport_opts),
+         :ok <- check_negotiated_protocol(new_scheme, socket) do
       initiate(new_scheme, socket, hostname, port, opts)
     end
   end
@@ -1509,6 +1510,25 @@ defmodule Mint.HTTP2 do
       else
         {:error, transport.wrap_error({:bad_alpn_protocol, protocol})}
       end
+    end
+  end
+
+  defp check_negotiated_protocol(:http, _socket), do: :ok
+
+  defp check_negotiated_protocol(:https, socket) do
+    transport = Util.scheme_to_transport(:https)
+
+    case transport.negotiated_protocol(socket) do
+      {:ok, "h2"} ->
+        :ok
+
+      {:ok, protocol} ->
+        _ = transport.close(socket)
+        {:error, transport.wrap_error({:bad_alpn_protocol, protocol})}
+
+      {:error, reason} ->
+        _ = transport.close(socket)
+        {:error, reason}
     end
   end
 

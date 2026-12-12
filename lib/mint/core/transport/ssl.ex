@@ -333,12 +333,14 @@ defmodule Mint.Core.Transport.SSL do
       # IP literals can only be reached over their own family, so
       # connect once with it and ignore :inet6/:inet4.
       family when family in [:inet, :inet6] ->
-        wrap_err(:ssl.connect(address, port, [family | opts], timeout))
+        wrap_err(
+          :ssl.connect(address, port, Mint.Core.Util.put_address_family(opts, family), timeout)
+        )
 
       :hostname when inet6? ->
         # Try inet6 first, then fall back to the defaults provided by
         # ssl/gen_tcp if connection fails.
-        case :ssl.connect(address, port, [:inet6 | opts], timeout) do
+        case :ssl.connect(address, port, Mint.Core.Util.put_address_family(opts, :inet6), timeout) do
           {:ok, sslsocket} ->
             {:ok, sslsocket}
 
@@ -626,33 +628,38 @@ defmodule Mint.Core.Transport.SSL do
     end
   end
 
-  # The cache entry is checked against the file's mtime and size so that a
-  # file that is rewritten in place is read again.
+  # The cache entry is checked against a hash of the file's contents so that a
+  # file that is rewritten in place is decoded again. A file rewritten within
+  # the same second with the same size keeps its mtime, ctime, size and inode.
   defp get_cacertfile(path) do
     key = {:mint, {:cacertfile, path}}
 
-    case {File.stat(path), :persistent_term.get(key, :error)} do
-      {{:ok, %File.Stat{mtime: mtime, size: size}}, {:ok, {mtime, size}, cacerts}} ->
-        cacerts
+    case {File.read(path), :persistent_term.get(key, :error)} do
+      {{:ok, contents}, cached} ->
+        hash = :crypto.hash(:sha256, contents)
 
-      {{:ok, %File.Stat{mtime: mtime, size: size}}, _cached} ->
-        cacerts = decode_cacertfile(path)
-        :persistent_term.put(key, {:ok, {mtime, size}, cacerts})
-        cacerts
+        case cached do
+          {:ok, ^hash, cacerts} ->
+            cacerts
+
+          _other ->
+            cacerts = decode_cacertfile(contents)
+            :persistent_term.put(key, {:ok, hash, cacerts})
+            cacerts
+        end
 
       # A cached file that is briefly missing, for example while it's being
       # replaced, keeps its certificates until it's back.
-      {{:error, _reason}, {:ok, _stat, cacerts}} ->
+      {{:error, :enoent}, {:ok, _hash, cacerts}} ->
         cacerts
 
-      {{:error, _reason}, :error} ->
-        decode_cacertfile(path)
+      {{:error, _reason}, _cached} ->
+        path |> File.read!() |> decode_cacertfile()
     end
   end
 
-  defp decode_cacertfile(path) do
-    path
-    |> File.read!()
+  defp decode_cacertfile(contents) do
+    contents
     |> :public_key.pem_decode()
     |> Enum.filter(&match?({:Certificate, _, :not_encrypted}, &1))
     |> Enum.map(&:public_key.pem_entry_decode/1)
@@ -781,7 +788,11 @@ defmodule Mint.Core.Transport.SSL do
     if ssl_version() >= [8, 2, 4] do
       # :ssl.filter_cipher_suites/2 is available in ssl v8.2.4+
       versions
-      |> Enum.flat_map(&:ssl.filter_cipher_suites(:ssl.cipher_suites(:all, &1), []))
+      |> Enum.flat_map(
+        &:ssl.filter_cipher_suites(:ssl.cipher_suites(:all, &1),
+          cipher: fn cipher -> cipher not in [:aes_128_ccm_8, :aes_256_ccm_8] end
+        )
+      )
       |> Enum.uniq()
     else
       :ssl.cipher_suites(:all)

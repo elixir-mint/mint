@@ -35,7 +35,7 @@ defmodule Mint.UnsafeProxyHostHeaderTest do
   end
 
   test "leaves the zone ID of an IPv6 literal origin out of the request target and Host header" do
-    for host <- ["fe80::1%eth0", "fe80::1%25eth0"] do
+    for host <- ["fe80::1%eth0", "fe80::1%25eth0", "fe80::1%lab#1"] do
       request = proxied_request(:http, host, 8080, "GET", "/", [])
 
       assert request =~ "GET http://[fe80::1]:8080/ HTTP/1.1"
@@ -47,6 +47,28 @@ defmodule Mint.UnsafeProxyHostHeaderTest do
     request = proxied_request(:http, "example.com", 80, "GET", "/", [{"host", "other.example"}])
 
     assert host_header(request) == "host: other.example"
+  end
+
+  test "rejects a host containing a URI delimiter without connecting to the proxy" do
+    {:ok, listen_socket} =
+      :gen_tcp.listen(0, mode: :binary, packet: :raw, active: false, reuseaddr: true)
+
+    {:ok, proxy_port} = :inet.port(listen_socket)
+
+    for host <- [
+          "internal.test#.allowed.test",
+          "internal.test/.allowed.test",
+          "user@internal.test",
+          "internal.test?.allowed.test"
+        ] do
+      assert {:error, %Mint.HTTPError{reason: {:invalid_request_target, target}} = error} =
+               HTTP.connect(:http, host, 80, proxy: {:http, "localhost", proxy_port, []})
+
+      assert target == "http://#{host}"
+      assert Exception.message(error) == "invalid request target: #{inspect(target)}"
+    end
+
+    assert {:error, :timeout} = :gen_tcp.accept(listen_socket, 100)
   end
 
   # Connects to `host:port` through a local TCP server acting as the proxy, sends

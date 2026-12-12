@@ -35,6 +35,12 @@ defmodule Mint.Core.Transport.SSLTest do
       refute Enum.any?(default_ciphers, &(&1.cipher == :"3des_ede_cbc"))
     end
 
+    test "no CCM with 8-byte tags", %{default_ciphers: default_ciphers} do
+      refute :ssl.str_to_suite(~c"TLS_AES_128_CCM_8_SHA256") in default_ciphers
+      refute :ssl.str_to_suite(~c"TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8") in default_ciphers
+      refute Enum.any?(default_ciphers, &(&1.cipher in [:aes_128_ccm_8, :aes_256_ccm_8]))
+    end
+
     test "only AEAD ciphers", %{default_ciphers: default_ciphers} do
       assert Enum.all?(default_ciphers, &(&1.mac == :aead))
     end
@@ -304,6 +310,40 @@ defmodule Mint.Core.Transport.SSLTest do
       end
     end
 
+    # Before OTP 29, :ssl puts other socket options before :inet_backend, which
+    # :gen_tcp rejects.
+    @tag skip: System.otp_release() < "29" && ":ssl reorders :inet_backend before OTP 29"
+    test "connects to IP literals with the socket backend" do
+      port = closed_port(:inet, {127, 0, 0, 1})
+
+      assert {:error, %Mint.TransportError{reason: :econnrefused}} =
+               SSL.connect("127.0.0.1", port,
+                 inet_backend: :socket,
+                 active: false,
+                 timeout: 1000,
+                 verify: :verify_none
+               )
+    end
+
+    # Before OTP 29, :ssl puts other socket options before :inet_backend, which
+    # :gen_tcp rejects.
+    @tag skip: System.otp_release() < "29" && ":ssl reorders :inet_backend before OTP 29"
+    test "connects with inet6: true and the socket backend" do
+      port = closed_port(:inet6, {0, 0, 0, 0, 0, 0, 0, 1})
+
+      assert {:error, %Mint.TransportError{reason: reason}} =
+               SSL.connect("localhost", port,
+                 inet_backend: :socket,
+                 inet6: true,
+                 inet4: false,
+                 active: false,
+                 timeout: 1000,
+                 verify: :verify_none
+               )
+
+      refute match?({:badarg, _}, reason)
+    end
+
     @tag :capture_log
     test "reads a :cacertfile again after it is rewritten" do
       trusted = Mint.TestCertificates.pkix_test_chain()
@@ -330,6 +370,36 @@ defmodule Mint.Core.Transport.SSLTest do
     end
 
     @tag :capture_log
+    test "reads a :cacertfile again after it is rewritten with the same size and mtime" do
+      trusted = Mint.TestCertificates.pkix_test_chain()
+      other = Mint.TestCertificates.pkix_test_chain()
+      {:ok, port} = Mint.TLSTestServer.start(trusted.server_config)
+
+      cacertfile =
+        Path.join(System.tmp_dir!(), "mint_ssl_test_#{System.unique_integer([:positive])}.pem")
+
+      on_exit(fn -> File.rm(cacertfile) end)
+      opts = [active: false, cacertfile: cacertfile, log_alert: false, reuse_sessions: false]
+
+      trusted_pem = pem_encode(trusted.client_config[:cacerts])
+      other_pem = pem_encode(other.client_config[:cacerts])
+      size = max(byte_size(trusted_pem), byte_size(other_pem))
+
+      File.write!(cacertfile, String.pad_trailing(trusted_pem, size, "\n"))
+      stat = File.stat!(cacertfile)
+      assert {:ok, socket} = SSL.connect("localhost", port, opts)
+      :ok = SSL.close(socket)
+
+      File.write!(cacertfile, String.pad_trailing(other_pem, size, "\n"))
+      File.touch!(cacertfile, stat.mtime)
+      assert Map.take(File.stat!(cacertfile), [:mtime, :size]) == Map.take(stat, [:mtime, :size])
+      :ssl.clear_pem_cache()
+
+      assert {:error, %Mint.TransportError{reason: reason}} = SSL.connect("localhost", port, opts)
+      assert match?({:tls_alert, {:unknown_ca, _}}, reason)
+    end
+
+    @tag :capture_log
     test "keeps using a cached :cacertfile while the file is missing" do
       chain = Mint.TestCertificates.pkix_test_chain()
       {:ok, port} = Mint.TLSTestServer.start(chain.server_config)
@@ -349,13 +419,34 @@ defmodule Mint.Core.Transport.SSLTest do
       assert {:ok, socket} = SSL.connect("localhost", port, opts)
       :ok = SSL.close(socket)
     end
+
+    @tag :capture_log
+    test "doesn't use a cached :cacertfile that can't be read" do
+      chain = Mint.TestCertificates.pkix_test_chain()
+      {:ok, port} = Mint.TLSTestServer.start(chain.server_config)
+
+      cacertfile =
+        Path.join(System.tmp_dir!(), "mint_ssl_test_#{System.unique_integer([:positive])}.pem")
+
+      on_exit(fn -> File.rm(cacertfile) end)
+      opts = [active: false, cacertfile: cacertfile, log_alert: false, reuse_sessions: false]
+
+      write_pem_file!(cacertfile, chain.client_config[:cacerts])
+      assert {:ok, socket} = SSL.connect("localhost", port, opts)
+      :ok = SSL.close(socket)
+
+      File.chmod!(cacertfile, 0o000)
+
+      assert_raise File.Error, fn -> SSL.connect("localhost", port, opts) end
+    end
   end
 
   defp write_pem_file!(path, ders) do
-    File.write!(
-      path,
-      :public_key.pem_encode(for der <- ders, do: {:Certificate, der, :not_encrypted})
-    )
+    File.write!(path, pem_encode(ders))
+  end
+
+  defp pem_encode(ders) do
+    :public_key.pem_encode(for der <- ders, do: {:Certificate, der, :not_encrypted})
   end
 
   defp closed_port(family, ip) do

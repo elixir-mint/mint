@@ -145,6 +145,10 @@ defmodule Mint.SOCKSProxy do
     {:ok, [@atyp_ipv6 | Enum.map(Tuple.to_list(address), &<<&1::16>>)]}
   end
 
+  defp encode_address(:loopback) do
+    encode_address({127, 0, 0, 1})
+  end
+
   defp encode_address(address) when is_binary(address) and byte_size(address) > 255 do
     {:error, socks_error(:hostname_too_long)}
   end
