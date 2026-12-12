@@ -103,8 +103,14 @@ defmodule Mint.HTTP1.Response do
 
   # Decodes one header or trailer line. The name is lowercased and the value has
   # its surrounding whitespace removed and its obsolete line folds replaced with
-  # a space. A line that ends exactly at the end of the data returns :more unless
+  # a space. A line that ends exactly at the end of the data needs more data unless
   # emit_at_end? is true, since a folded continuation line could follow it.
+  #
+  # When more data is needed after at least one complete line of a folded header,
+  # this returns {:more, partial_header, rest}: rest is the unparsed data from the
+  # start of the incomplete continuation line, and decode_folded_header/3 resumes
+  # from partial_header with rest followed by the next data. Otherwise it returns
+  # :more and the whole line has to be decoded again with more data.
   def decode_header(binary, emit_at_end? \\ false)
 
   def decode_header(<<"\r\n", rest::binary>>, _emit_at_end?), do: {:ok, :eof, rest}
@@ -125,26 +131,29 @@ defmodule Mint.HTTP1.Response do
     end
   end
 
+  def decode_folded_header(data, {name, segments}, emit_at_end?),
+    do: decode_folded_lines(data, segments, emit_at_end?, name)
+
   defp decode_header_value(data, segments, emit_at_end?, name) do
-    with {:ok, size} <- find_line_end(data, 0) do
-      <<segment::binary-size(^size), rest::binary>> = data
-
-      with {:ok, rest} <- skip_line_end(rest) do
-        segments = [segment | segments]
-
-        case rest do
-          <<char, _::binary>> when char in ~c"\s\t" ->
-            decode_header_value(rest, segments, emit_at_end?, name)
-
-          <<>> when not emit_at_end? ->
-            :more
-
-          _other ->
-            {:ok, {name, join_segments(segments)}, rest}
-        end
-      end
+    with {:ok, size} <- find_line_end(data, 0),
+         <<segment::binary-size(^size), rest::binary>> = data,
+         {:ok, rest} <- skip_line_end(rest) do
+      decode_folded_lines(rest, [segment | segments], emit_at_end?, name)
+    else
+      :more when segments != [] -> {:more, {name, segments}, data}
+      other -> other
     end
   end
+
+  defp decode_folded_lines(<<char, _::binary>> = data, segments, emit_at_end?, name)
+       when char in ~c"\s\t",
+       do: decode_header_value(data, segments, emit_at_end?, name)
+
+  defp decode_folded_lines(<<>>, segments, false = _emit_at_end?, name),
+    do: {:more, {name, segments}, <<>>}
+
+  defp decode_folded_lines(data, segments, _emit_at_end?, name),
+    do: {:ok, {name, join_segments(segments)}, data}
 
   defp skip_line_end(<<"\r\n", rest::binary>>), do: {:ok, rest}
   defp skip_line_end(<<"\n", rest::binary>>), do: {:ok, rest}

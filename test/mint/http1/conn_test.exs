@@ -82,6 +82,17 @@ defmodule Mint.HTTP1Test do
     end
   end
 
+  test "invalid status line that arrives in pieces is rejected before its end", %{conn: conn} do
+    {:ok, conn, _ref} = HTTP1.request(conn, "GET", "/", [], nil)
+
+    assert {:ok, conn, []} = HTTP1.stream(conn, {:tcp, conn.socket, "HTTP/1.1 "})
+
+    assert {:error, conn, %HTTPError{reason: :invalid_status_line}, []} =
+             HTTP1.stream(conn, {:tcp, conn.socket, "BAD"})
+
+    assert_closed_and_released(conn)
+  end
+
   test "limits an incomplete response status line", %{port: port} do
     assert {:ok, conn} = HTTP1.connect(:http, "localhost", port, max_header_list_size: 64)
     {:ok, conn, _ref} = HTTP1.request(conn, "GET", "/", [], nil)
@@ -182,6 +193,18 @@ defmodule Mint.HTTP1Test do
 
     assert {:ok, conn, [_status]} = HTTP1.stream(conn, {:tcp, conn.socket, "HTTP/1.1 200 OK\r\n"})
     assert {:ok, conn, []} = HTTP1.stream(conn, {:tcp, conn.socket, "foo: bar\r\nfoo: bar\r\n"})
+
+    assert {:error, _conn, %HTTPError{reason: {:max_header_list_size_exceeded, 21, 20}}, []} =
+             HTTP1.stream(conn, {:tcp, conn.socket, "x"})
+  end
+
+  test "limits a response header line that arrives in pieces", %{port: port} do
+    assert {:ok, conn} = HTTP1.connect(:http, "localhost", port, max_header_list_size: 20)
+    {:ok, conn, _ref} = HTTP1.request(conn, "GET", "/", [], nil)
+
+    assert {:ok, conn, [_status]} = HTTP1.stream(conn, {:tcp, conn.socket, "HTTP/1.1 200 OK\r\n"})
+    assert {:ok, conn, []} = HTTP1.stream(conn, {:tcp, conn.socket, "foo: "})
+    assert {:ok, conn, []} = HTTP1.stream(conn, {:tcp, conn.socket, String.duplicate("x", 15)})
 
     assert {:error, _conn, %HTTPError{reason: {:max_header_list_size_exceeded, 21, 20}}, []} =
              HTTP1.stream(conn, {:tcp, conn.socket, "x"})
@@ -901,8 +924,10 @@ defmodule Mint.HTTP1Test do
         conn
       end)
 
+    assert {:ok, conn, []} = HTTP1.stream(conn, {:tcp, conn.socket, "0"})
+
     assert {:error, _conn, %HTTPError{reason: :invalid_chunk_size}, []} =
-             HTTP1.stream(conn, {:tcp, conn.socket, "0"})
+             HTTP1.stream(conn, {:tcp, conn.socket, "\r\n"})
   end
 
   test "body with chunked transfer-encoding streamed bytewise", %{conn: conn} do
@@ -1628,6 +1653,20 @@ defmodule Mint.HTTP1Test do
         assert Exception.message(error) ==
                  "the connection is closed (a response exceeded the :max_header_list_size option)"
       end
+    end
+
+    test "the :closed error says a response line that arrived in pieces exceeded the limit",
+         %{port: port} do
+      assert {:ok, conn} = HTTP1.connect(:http, "localhost", port, max_header_list_size: 64)
+      {:ok, conn, _ref} = HTTP1.request(conn, "GET", "/", [], nil)
+
+      assert {:ok, conn, []} = HTTP1.stream(conn, {:tcp, conn.socket, "HTTP/1.1 200 "})
+
+      assert {:error, conn, %HTTPError{reason: {:response_line_too_long, 65, 64}}, []} =
+               HTTP1.stream(conn, {:tcp, conn.socket, String.duplicate("x", 52)})
+
+      assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+      assert %HTTPError{reason: :closed, closed_reason: :limit_exceeded} = error
     end
 
     test "the :closed error says the server closed the socket after a body read until close",
@@ -2792,6 +2831,68 @@ defmodule Mint.HTTP1Test do
   defp receive_request_string(server_socket) do
     assert_receive {:tcp, ^server_socket, data}
     data
+  end
+
+  for {kind, prefix} <- [
+        {"status line", "HTTP/1.1 200 "},
+        {"header line", "HTTP/1.1 200 OK\r\nx-header: "},
+        {"folded header line", "HTTP/1.1 200 OK\r\nx-header: a\r\n "},
+        {"chunk extension", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n1;"},
+        {"trailer line", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\nx-trailer: "}
+      ] do
+    test "a #{kind} that arrives a byte at a time takes linear time", %{conn: conn} do
+      {:ok, conn, _ref} = HTTP1.request(conn, "GET", "/", [], nil)
+      assert {:ok, conn, _responses} = HTTP1.stream(conn, {:tcp, conn.socket, unquote(prefix)})
+
+      {conn, first_half} = stream_bytes_counting_reductions(conn, 8192)
+      {_conn, second_half} = stream_bytes_counting_reductions(conn, 8192)
+
+      # If the whole line was parsed again for every byte, the second half of the
+      # line would cost about three times as much as the first.
+      assert second_half < first_half * 2
+    end
+  end
+
+  for {kind, prefix} <- [
+        {"header", "HTTP/1.1 200 OK\r\nx-header: a\r\n"},
+        {"trailer", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\nx-trailer: a\r\n"}
+      ] do
+    test "a #{kind} folded over many lines takes linear time", %{conn: conn} do
+      {:ok, conn, _ref} = HTTP1.request(conn, "GET", "/", [], nil)
+      assert {:ok, conn, _responses} = HTTP1.stream(conn, {:tcp, conn.socket, unquote(prefix)})
+
+      {conn, first_half} = stream_bytes_counting_reductions(conn, 2048, " a\r\n")
+      {_conn, second_half} = stream_bytes_counting_reductions(conn, 2048, " a\r\n")
+
+      # If the whole header was decoded again for every continuation line, the
+      # second half of the lines would cost about three times as much as the first.
+      assert second_half < first_half * 2
+    end
+  end
+
+  test "a folded header that arrives in pieces is decoded", %{conn: conn} do
+    {:ok, conn, ref} = HTTP1.request(conn, "GET", "/", [], nil)
+
+    response =
+      "HTTP/1.1 200 OK\r\nx-header: a\r\n b\r\n\tc\nx-other: d\r\ncontent-length: 0\r\n\r\n"
+
+    assert {:ok, _conn, [{:status, ^ref, 200}, {:headers, ^ref, headers}, {:done, ^ref}]} =
+             stream_message_bytewise(response, conn, [])
+
+    assert headers == [{"x-header", "a b c"}, {"x-other", "d"}, {"content-length", "0"}]
+  end
+
+  defp stream_bytes_counting_reductions(conn, count, data \\ "a") do
+    {:reductions, reductions_before} = Process.info(self(), :reductions)
+
+    conn =
+      Enum.reduce(1..count, conn, fn _index, conn ->
+        assert {:ok, conn, []} = HTTP1.stream(conn, {:tcp, conn.socket, data})
+        conn
+      end)
+
+    {:reductions, reductions_after} = Process.info(self(), :reductions)
+    {conn, reductions_after - reductions_before}
   end
 
   defp stream_message_bytewise(<<byte::binary-1, rest::binary>>, conn, responses) do

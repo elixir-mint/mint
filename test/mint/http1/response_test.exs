@@ -2,7 +2,8 @@ defmodule Mint.HTTP1.ResponseTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  import Mint.HTTP1.Response, only: [decode_status_line: 1, decode_header: 1, decode_header: 2]
+  import Mint.HTTP1.Response,
+    only: [decode_status_line: 1, decode_header: 1, decode_header: 2, decode_folded_header: 3]
 
   describe "decode_status_line/1" do
     test "valid status lines" do
@@ -87,10 +88,28 @@ defmodule Mint.HTTP1.ResponseTest do
     end
 
     test "needs the next byte to know whether a line is folded" do
-      assert decode_header("A: b\r\n") == :more
-      assert decode_header("A: b\r\n c\r\n") == :more
+      assert {:more, partial_header, ""} = decode_header("A: b\r\n")
+      assert decode_folded_header("X", partial_header, false) == {:ok, {"a", "b"}, "X"}
+
+      assert {:more, partial_header, ""} = decode_header("A: b\r\n c\r\n")
+      assert decode_folded_header("X", partial_header, false) == {:ok, {"a", "b c"}, "X"}
+
       assert decode_header("A: b\r\n", true) == {:ok, {"a", "b"}, ""}
       assert decode_header("A: b\n", true) == {:ok, {"a", "b"}, ""}
+    end
+
+    test "resumes a folded header from its decoded lines" do
+      assert {:more, partial_header, " c"} = decode_header("A: b\r\n c")
+
+      assert {:more, partial_header, " d\r"} =
+               decode_folded_header(" c\r\n d\r", partial_header, false)
+
+      assert decode_folded_header(" d\r\n\te\nX", partial_header, false) ==
+               {:ok, {"a", "b c d e"}, "X"}
+
+      assert {:more, partial_header, ""} = decode_header("A: b\r\n")
+      assert decode_folded_header(" c\x01\r\nX", partial_header, false) == :error
+      assert decode_folded_header(" c\r\nX", partial_header, true) == {:ok, {"a", "b c"}, "X"}
     end
 
     test "incomplete lines" do

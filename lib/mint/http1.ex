@@ -133,6 +133,7 @@ defmodule Mint.HTTP1 do
     requests: :queue.new(),
     state: :closed,
     buffer: "",
+    pending_line: nil,
     proxy_headers: [],
     private: %{},
     log: false,
@@ -578,7 +579,41 @@ defmodule Mint.HTTP1 do
     {:error, conn, wrap_error({:unexpected_data, data}), []}
   end
 
-  defp handle_data(%__MODULE__{request: request} = conn, data) do
+  # A line can only be completed by data that contains its LF, so data without one
+  # is appended to the partial line in the buffer without parsing the line again.
+  # Parsing it again on every delivery would make a line that arrives a few bytes
+  # at a time cost quadratic time in its length.
+  defp handle_data(%__MODULE__{pending_line: kind} = conn, data) when kind != nil do
+    if :binary.match(data, "\n") == :nomatch and not status_line_prefix_incomplete?(conn) do
+      buffer = conn.buffer <> data
+
+      case check_pending_line_size(conn, kind, byte_size(buffer)) do
+        :ok ->
+          {:ok, %{conn | buffer: buffer}, []}
+
+        {:error, reason} ->
+          error = wrap_error(reason)
+          conn = internal_close(conn, decode_error_closed_reason(error))
+          {:error, conn, error, []}
+      end
+    else
+      decode_data(%{conn | pending_line: nil}, data)
+    end
+  end
+
+  defp handle_data(%__MODULE__{} = conn, data) do
+    decode_data(conn, data)
+  end
+
+  # A status line is parsed again until its fixed-size start ("HTTP/1.1 200 ") has
+  # arrived, so that an invalid version or status code is reported on the read
+  # that carries it. Only a buffer shorter than that is parsed again.
+  defp status_line_prefix_incomplete?(%__MODULE__{request: %{state: :status}} = conn),
+    do: byte_size(conn.buffer) < byte_size("HTTP/1.1 200 ")
+
+  defp status_line_prefix_incomplete?(%__MODULE__{}), do: false
+
+  defp decode_data(%__MODULE__{request: request} = conn, data) do
     data = Util.maybe_concat(conn.buffer, data)
 
     case decode(request.state, conn, data, []) do
@@ -807,9 +842,10 @@ defmodule Mint.HTTP1 do
   end
 
   defp decode_headers(conn, request, data, responses, headers) do
-    case decode_header(data, conn.stream_headers) do
+    case decode_header(data, request.partial_header, conn.stream_headers) do
       {:ok, {name, value}, rest} ->
         headers = [{name, value} | headers]
+        request = %{request | partial_header: nil}
 
         with {:ok, request} <- add_header_bytes(conn, request, byte_size(data) - byte_size(rest)),
              {:ok, request} <- store_header(request, name, value) do
@@ -837,30 +873,38 @@ defmodule Mint.HTTP1 do
         end
 
       :more ->
-        case check_header_section_size(conn, request.headers_size + byte_size(data)) do
-          :ok ->
-            {responses, headers_buffer} =
-              cond do
-                not conn.stream_headers ->
-                  {responses, headers}
+        buffer_header_line(conn, request, data, responses, headers)
 
-                headers != [] ->
-                  {[{:headers, request.ref, Enum.reverse(headers)} | responses], []}
-
-                true ->
-                  {responses, []}
-              end
-
-            request = %{request | headers_buffer: headers_buffer}
-            conn = %{conn | buffer: data, request: request}
-            {:ok, conn, responses}
-
-          {:error, reason} ->
-            {:error, conn, wrap_error(reason), responses}
-        end
+      {:more, partial_header, rest} ->
+        request = put_partial_header(request, partial_header, data, rest)
+        buffer_header_line(conn, request, rest, responses, headers)
 
       :error ->
         {:error, conn, wrap_error(:invalid_header), responses}
+    end
+  end
+
+  defp buffer_header_line(conn, request, data, responses, headers) do
+    case check_header_section_size(conn, request.headers_size + byte_size(data)) do
+      :ok ->
+        {responses, headers_buffer} =
+          cond do
+            not conn.stream_headers ->
+              {responses, headers}
+
+            headers != [] ->
+              {[{:headers, request.ref, Enum.reverse(headers)} | responses], []}
+
+            true ->
+              {responses, []}
+          end
+
+        request = %{request | headers_buffer: headers_buffer}
+        conn = %{conn | buffer: data, request: request, pending_line: :header_line}
+        {:ok, conn, responses}
+
+      {:error, reason} ->
+        {:error, conn, wrap_error(reason), responses}
     end
   end
 
@@ -1010,11 +1054,11 @@ defmodule Mint.HTTP1 do
   end
 
   defp decode_trailer_headers(conn, data, responses, headers) do
-    case decode_header(data, conn.stream_headers) do
+    case decode_header(data, conn.request.partial_header, conn.stream_headers) do
       {:ok, {name, value}, rest} ->
         case add_header_bytes(conn, conn.request, byte_size(data) - byte_size(rest)) do
           {:ok, request} ->
-            conn = %{conn | request: request}
+            conn = %{conn | request: %{request | partial_header: nil}}
             headers = [{name, value} | headers]
             decode_trailer_headers(conn, rest, responses, headers)
 
@@ -1036,42 +1080,63 @@ defmodule Mint.HTTP1 do
         end
 
       :more ->
-        case check_header_section_size(conn, conn.request.headers_size + byte_size(data)) do
-          :ok ->
-            {responses, headers_buffer} =
-              cond do
-                not conn.stream_headers ->
-                  {responses, headers}
+        buffer_trailer_line(conn, data, responses, headers)
 
-                headers != [] ->
-                  responses =
-                    headers
-                    |> Headers.remove_unallowed_trailer()
-                    |> add_trailer_headers(conn.request.ref, responses)
-
-                  {responses, []}
-
-                true ->
-                  {responses, []}
-              end
-
-            request = %{conn.request | body: {:chunked, :trailer}, headers_buffer: headers_buffer}
-            conn = %{conn | buffer: data, request: request}
-            {:ok, conn, responses}
-
-          {:error, reason} ->
-            {:error, conn, wrap_error(reason), responses}
-        end
+      {:more, partial_header, rest} ->
+        conn = %{conn | request: put_partial_header(conn.request, partial_header, data, rest)}
+        buffer_trailer_line(conn, rest, responses, headers)
 
       :error ->
         {:error, conn, wrap_error(:invalid_trailer_header), responses}
     end
   end
 
+  defp buffer_trailer_line(conn, data, responses, headers) do
+    case check_header_section_size(conn, conn.request.headers_size + byte_size(data)) do
+      :ok ->
+        {responses, headers_buffer} =
+          cond do
+            not conn.stream_headers ->
+              {responses, headers}
+
+            headers != [] ->
+              responses =
+                headers
+                |> Headers.remove_unallowed_trailer()
+                |> add_trailer_headers(conn.request.ref, responses)
+
+              {responses, []}
+
+            true ->
+              {responses, []}
+          end
+
+        request = %{conn.request | body: {:chunked, :trailer}, headers_buffer: headers_buffer}
+        conn = %{conn | buffer: data, request: request, pending_line: :header_line}
+        {:ok, conn, responses}
+
+      {:error, reason} ->
+        {:error, conn, wrap_error(reason), responses}
+    end
+  end
+
   # With :stream_headers a header is emitted as soon as its line ends, before the
   # next line is seen, so a folded continuation line that arrives later can't be
   # joined to it and is rejected as an invalid header line.
-  defp decode_header(data, stream_headers?), do: Response.decode_header(data, stream_headers?)
+  defp decode_header(data, nil, stream_headers?),
+    do: Response.decode_header(data, stream_headers?)
+
+  # A folded header keeps the lines decoded so far, so that each continuation
+  # line is decoded once instead of the whole header being decoded again.
+  defp decode_header(data, partial_header, stream_headers?),
+    do: Response.decode_folded_header(data, partial_header, stream_headers?)
+
+  # The bytes of the complete lines of a folded header count towards the header
+  # section size when they're decoded, since they're no longer in the buffer.
+  defp put_partial_header(request, partial_header, data, rest) do
+    headers_size = request.headers_size + byte_size(data) - byte_size(rest)
+    %{request | partial_header: partial_header, headers_size: headers_size}
+  end
 
   # A response that closes the connection is the last one the server sends on
   # it, so anything after it can't be a response to a queued request.
@@ -1145,12 +1210,18 @@ defmodule Mint.HTTP1 do
             put_in(conn.request.body, body_state)
           end
 
-        {:ok, conn, responses}
+        {:ok, %{conn | pending_line: :response_line}, responses}
 
       {:error, reason} ->
         {:error, conn, wrap_error(reason), responses}
     end
   end
+
+  defp check_pending_line_size(conn, :response_line, size),
+    do: check_response_line_size(conn, size)
+
+  defp check_pending_line_size(conn, :header_line, size),
+    do: check_header_section_size(conn, conn.request.headers_size + size)
 
   defp check_response_line_size(%{max_header_list_size: :infinity}, _size), do: :ok
 
@@ -1390,6 +1461,7 @@ defmodule Mint.HTTP1 do
       status: nil,
       headers_buffer: [],
       headers_size: 0,
+      partial_header: nil,
       data_buffer: [],
       content_length: nil,
       connection: [],
