@@ -693,15 +693,19 @@ defmodule Mint.Core.Transport.SSL do
   defp decode_cacerts(certs) do
     Enum.map(certs, fn
       cert when is_binary(cert) -> :public_key.pkix_decode_cert(cert, :plain)
-      {:cert, _, otp_certificate} -> otp_certificate
+      {:cert, der, _otp_certificate} -> :public_key.pkix_decode_cert(der, :plain)
     end)
   end
 
   def partial_chain(cacerts, certs) do
     # TODO: Shim this with OTP 21.1 implementation?
 
+    # The path starts at the root and ends with the peer certificate. The peer
+    # certificate can't be the trusted anchor, since a path validated from it
+    # skips the hostname check.
     certs =
       certs
+      |> Enum.drop(-1)
       |> Enum.map(&{&1, :public_key.pkix_decode_cert(&1, :plain)})
       |> Enum.drop_while(&cert_expired?/1)
 
@@ -709,7 +713,8 @@ defmodule Mint.Core.Transport.SSL do
       Enum.find_value(certs, fn {der, cert} ->
         trusted? =
           Enum.find(cacerts, fn cacert ->
-            extract_public_key_info(cacert) == extract_public_key_info(cert)
+            extract_public_key_info(cacert) == extract_public_key_info(cert) and
+              ca_certificate?(cacert) and not cert_expired?({nil, cacert})
           end)
 
         if trusted?, do: der
@@ -720,6 +725,22 @@ defmodule Mint.Core.Transport.SSL do
     else
       :unknown_ca
     end
+  end
+
+  # A certificate from the trust store is a trusted anchor only if it can issue
+  # certificates: its basicConstraints extension sets cA, or it's self-signed,
+  # which covers v1 roots without extensions.
+  defp ca_certificate?(cert) do
+    otp_cert = :public_key.pkix_decode_cert(:public_key.der_encode(:Certificate, cert), :otp)
+
+    extensions = otp_cert |> certificate(:tbsCertificate) |> tbs_certificate(:extensions)
+
+    :public_key.pkix_is_self_signed(otp_cert) or
+      (is_list(extensions) and
+         Enum.any?(
+           extensions,
+           &match?({:Extension, {2, 5, 29, 19}, _, {:BasicConstraints, true, _}}, &1)
+         ))
   end
 
   defp cert_expired?({_der, cert}) do
@@ -745,8 +766,11 @@ defmodule Mint.Core.Transport.SSL do
     |> tbs_certificate(:subjectPublicKeyInfo)
   end
 
+  # RFC 5280 4.1.2.5.1: UTCTime years 50 to 99 are 1950 to 1999.
   defp to_datetime!({:utcTime, time}) do
-    "20#{time}"
+    century = if Enum.take(time, 2) >= ~c"50", do: "19", else: "20"
+
+    "#{century}#{time}"
     |> to_datetime!()
   end
 

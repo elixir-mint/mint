@@ -2,6 +2,7 @@ defmodule Mint.Core.Transport.SSLTest do
   use ExUnit.Case, async: true
 
   alias Mint.Core.Transport.SSL
+  alias Mint.{TestCertificates, TLSTestServer}
 
   setup_all do
     {:module, :ssl} = Code.ensure_loaded(:ssl)
@@ -179,6 +180,126 @@ defmodule Mint.Core.Transport.SSLTest do
     test "ignore expired CA cert(s)", %{chain: chain, ca_store: ca_store} do
       [_, cross_signed | _] = chain
       assert {:trusted_ca, ^cross_signed} = SSL.partial_chain(ca_store, chain)
+    end
+
+    test "uses a trust store CA whose validity starts before 2000" do
+      root_key = :public_key.generate_key({:rsa, 2048, 17})
+
+      %{server_config: server_config} =
+        TestCertificates.pkix_test_chain(hostname: "localhost", root_key: root_key)
+
+      {:RSAPrivateKey, _version, modulus, exponent, _, _, _, _, _, _, _} = root_key
+      public_key = {:RSAPublicKey, modulus, exponent}
+      [root] = Enum.filter(server_config[:cacerts], &:public_key.pkix_verify(&1, public_key))
+
+      store_root =
+        TestCertificates.with_validity(root, root_key, ~c"980101000000Z", ~c"491231235959Z")
+
+      ca_store = [:public_key.pkix_decode_cert(store_root, :plain)]
+
+      assert {:trusted_ca, ^root} = SSL.partial_chain(ca_store, [root, server_config[:cert]])
+    end
+  end
+
+  describe "connect/3 with the default partial_chain" do
+    @describetag :capture_log
+
+    test "doesn't use the peer certificate as the trusted anchor" do
+      %{server_config: server_config} = TestCertificates.pkix_test_chain(hostname: "localhost")
+      {:ok, port} = TLSTestServer.start(server_config)
+
+      assert {:error, %Mint.TransportError{reason: {:tls_alert, {:unknown_ca, _}}}} =
+               SSL.connect("localhost", port,
+                 hostname: "other.example",
+                 cacerts: [server_config[:cert]],
+                 log_alert: false,
+                 reuse_sessions: false,
+                 timeout: 5_000
+               )
+    end
+
+    test "doesn't use an end-entity certificate from the trust store as the trusted anchor" do
+      %{server_config: server_config} = TestCertificates.pkix_test_chain(hostname: "localhost")
+      end_entity = server_config[:cert]
+      key = server_config[:key]
+      cert = TestCertificates.issue_with_certificate_key(end_entity, key, hostname: "localhost")
+      {:ok, port} = TLSTestServer.start(cert: cert, key: key, cacerts: [end_entity])
+
+      assert {:error, %Mint.TransportError{reason: {:tls_alert, {:unknown_ca, _}}}} =
+               SSL.connect("localhost", port,
+                 cacerts: [end_entity],
+                 log_alert: false,
+                 reuse_sessions: false,
+                 timeout: 5_000
+               )
+    end
+
+    for {name, not_before, not_after} <- [
+          {"expired", ~c"200101000000Z", ~c"210101000000Z"},
+          {"not yet valid", ~c"480101000000Z", ~c"490101000000Z"}
+        ] do
+      test "doesn't use a CA from the trust store that is #{name} as the trusted anchor" do
+        root_key = :public_key.generate_key({:rsa, 2048, 17})
+
+        %{server_config: server_config} =
+          TestCertificates.pkix_test_chain(hostname: "localhost", root_key: root_key)
+
+        # The server sends the root with current dates, so the chain carries a
+        # certificate with the trust store CA's key that is within its validity.
+        {:RSAPrivateKey, _version, modulus, exponent, _, _, _, _, _, _, _} = root_key
+        public_key = {:RSAPublicKey, modulus, exponent}
+        [root] = Enum.filter(server_config[:cacerts], &:public_key.pkix_verify(&1, public_key))
+
+        trusted_root =
+          TestCertificates.with_validity(root, root_key, unquote(not_before), unquote(not_after))
+
+        {:ok, port} = TLSTestServer.start(server_config)
+
+        assert {:error, %Mint.TransportError{reason: {:tls_alert, {:certificate_expired, _}}}} =
+                 SSL.connect("localhost", port,
+                   cacerts: [trusted_root],
+                   log_alert: false,
+                   reuse_sessions: false,
+                   timeout: 5_000
+                 )
+      end
+    end
+
+    test "uses an intermediate CA from the trust store as the trusted anchor" do
+      %{server_config: server_config} =
+        TestCertificates.pkix_test_chain(hostname: "localhost", intermediates: 1)
+
+      [intermediate] = Enum.reject(server_config[:cacerts], &:public_key.pkix_is_self_signed/1)
+      {:ok, port} = TLSTestServer.start(server_config)
+
+      assert {:ok, socket} =
+               SSL.connect("localhost", port,
+                 cacerts: [intermediate],
+                 log_alert: false,
+                 reuse_sessions: false,
+                 timeout: 5_000
+               )
+
+      SSL.close(socket)
+    end
+
+    test "uses an intermediate CA given as a :public_key.cacerts_get/0 record as the trusted anchor" do
+      %{server_config: server_config} =
+        TestCertificates.pkix_test_chain(hostname: "localhost", intermediates: 1)
+
+      [intermediate] = Enum.reject(server_config[:cacerts], &:public_key.pkix_is_self_signed/1)
+      cacert = {:cert, intermediate, :public_key.pkix_decode_cert(intermediate, :otp)}
+      {:ok, port} = TLSTestServer.start(server_config)
+
+      assert {:ok, socket} =
+               SSL.connect("localhost", port,
+                 cacerts: [cacert],
+                 log_alert: false,
+                 reuse_sessions: false,
+                 timeout: 5_000
+               )
+
+      SSL.close(socket)
     end
   end
 
