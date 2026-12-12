@@ -2635,7 +2635,7 @@ defmodule Mint.HTTP2Test do
                responses
 
       assert_http2_error error, {:protocol_error, debug_data}
-      assert debug_data =~ "body is 2 bytes but the content-length header value is 10"
+      assert debug_data =~ "body is 2 bytes, which doesn't match the content-length header"
 
       assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :protocol_error)]
       assert HTTP2.open?(conn)
@@ -2675,7 +2675,7 @@ defmodule Mint.HTTP2Test do
 
       assert [{:status, ^ref, 200}, {:headers, ^ref, _}, {:error, ^ref, error}] = responses
       assert_http2_error error, {:protocol_error, debug_data}
-      assert debug_data =~ "body is 0 bytes but the content-length header value is 5"
+      assert debug_data =~ "body is 0 bytes, which doesn't match the content-length header"
 
       assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :protocol_error)]
       assert HTTP2.open?(conn)
@@ -2704,7 +2704,7 @@ defmodule Mint.HTTP2Test do
              ] = responses
 
       assert_http2_error error, {:protocol_error, debug_data}
-      assert debug_data =~ "body is 2 bytes but the content-length header value is 3"
+      assert debug_data =~ "body is 2 bytes, which doesn't match the content-length header"
 
       assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :protocol_error)]
       assert HTTP2.open?(conn)
@@ -2784,6 +2784,44 @@ defmodule Mint.HTTP2Test do
 
       assert [{:error, ^ref, error}] = responses
       assert_http2_error error, :disagreeing_content_length_headers
+
+      assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :protocol_error)]
+      assert HTTP2.open?(conn)
+    end
+
+    test "a body shorter than a very large content-length header is a stream error",
+         %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      content_length = String.duplicate("1", 30_000)
+
+      hbf = server_encode_headers([{":status", "200"}, {"content-length", content_length}])
+      half = div(byte_size(hbf), 2)
+      <<hbf1::binary-size(^half), hbf2::binary>> = hbf
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 headers(stream_id: stream_id, hbf: hbf1, flags: set_flags(:headers, [])),
+                 continuation(
+                   stream_id: stream_id,
+                   hbf: hbf2,
+                   flags: set_flags(:continuation, [:end_headers])
+                 ),
+                 data(stream_id: stream_id, data: "hi", flags: set_flags(:data, [:end_stream]))
+               ])
+
+      assert [
+               {:status, ^ref, 200},
+               {:headers, ^ref, _},
+               {:data, ^ref, "hi"},
+               {:error, ^ref, error}
+             ] = responses
+
+      assert_http2_error error, {:protocol_error, debug_data}
+      refute debug_data =~ "1111111111"
+      assert debug_data =~ "body is 2 bytes, which doesn't match the content-length header"
 
       assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :protocol_error)]
       assert HTTP2.open?(conn)

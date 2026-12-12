@@ -2703,8 +2703,8 @@ defmodule Mint.HTTP2 do
       conn = close_stream!(conn, stream.id, :protocol_error)
 
       debug_data =
-        "the response body is #{stream.body_size} bytes but the content-length header " <>
-          "value is #{stream.content_length}"
+        "the response body is #{stream.body_size} bytes, which doesn't match the " <>
+          "content-length header"
 
       {conn, [{:error, stream.ref, wrap_error({:protocol_error, debug_data})} | responses]}
     end
