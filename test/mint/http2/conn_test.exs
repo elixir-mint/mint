@@ -1734,6 +1734,50 @@ defmodule Mint.HTTP2Test do
       assert HTTP2.open?(conn)
     end
 
+    # Regression for GitHub Security Advisory GHSA-3c5g-5rm7-34j5.
+    test "a pending header block doesn't keep the socket reads its fragments arrived in",
+         %{conn: conn} do
+      {conn, _ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      fragment = :binary.copy(<<0>>, 65)
+      empty = continuation(stream_id: stream_id, hbf: "", flags: set_flags(:continuation, []))
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [
+                 headers(stream_id: stream_id, hbf: fragment, flags: set_flags(:headers, [])),
+                 continuation(
+                   stream_id: stream_id,
+                   hbf: fragment,
+                   flags: set_flags(:continuation, [])
+                 )
+                 | List.duplicate(empty, 20_000)
+               ])
+
+      assert {^stream_id, hbf_acc, _callback, 130} = conn.headers_being_processed
+      assert referenced_size(hbf_acc) <= 4 * 130
+    end
+
+    test "a pending header block of one-byte fragments holds about its size in memory",
+         %{conn: conn} do
+      {conn, _ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      fragment =
+        continuation(stream_id: stream_id, hbf: <<0>>, flags: set_flags(:continuation, []))
+
+      assert {:ok, %HTTP2{} = conn, []} =
+               stream_frames(conn, [
+                 headers(stream_id: stream_id, hbf: <<0>>, flags: set_flags(:headers, []))
+                 | List.duplicate(fragment, 1_000)
+               ])
+
+      assert {^stream_id, hbf_acc, _callback, 1_001} = conn.headers_being_processed
+      assert held_size(hbf_acc) <= 4 * 1_001
+    end
+
     @tag connect_options: [client_settings: [max_header_list_size: 1_000]]
     test "a decoded header list past max_header_list_size is a stream error", %{conn: conn} do
       {conn, ref} = open_request(conn)
@@ -6248,6 +6292,14 @@ defmodule Mint.HTTP2Test do
     server = Process.get(@server_pdict_key)
     TestServer.recv_next_frames(server, n)
   end
+
+  defp referenced_size(iodata) when is_list(iodata),
+    do: iodata |> Enum.map(&referenced_size/1) |> Enum.sum()
+
+  defp referenced_size(binary) when is_binary(binary), do: :binary.referenced_byte_size(binary)
+
+  defp held_size(term),
+    do: :erts_debug.flat_size(term) * :erlang.system_info(:wordsize) + referenced_size(term)
 
   defp stream_frames(conn, frames) do
     data = server_encode_frames(frames)

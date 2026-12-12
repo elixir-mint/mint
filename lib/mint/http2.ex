@@ -3303,23 +3303,24 @@ defmodule Mint.HTTP2 do
     {^stream_id, hbf_acc, callback, acc_size} = conn.headers_being_processed
 
     if flag_set?(flags, :continuation, :end_headers) do
-      hbf = IO.iodata_to_binary([hbf_acc, hbf_chunk])
+      hbf = hbf_acc <> hbf_chunk
       conn = put_in(conn.headers_being_processed, nil)
       callback.(conn, responses, hbf, stream)
     else
       if byte_size(hbf_chunk) == 0 do
-        # An empty fragment does not contribute header-block data. Keeping the
-        # existing accumulator avoids adding an unbounded number of empty
-        # iodata nodes when END_HEADERS is withheld.
+        # An empty fragment adds no header-block bytes, so the accumulator is
+        # kept as is.
         {conn, responses}
       else
         new_size = acc_size + byte_size(hbf_chunk)
         conn = assert_header_block_within_max_size(conn, new_size)
 
+        # Appending copies the fragment into a single binary, so the pending block
+        # takes about the memory the limit counts, however small the fragments.
         conn =
           put_in(
             conn.headers_being_processed,
-            {stream_id, [hbf_acc, hbf_chunk], callback, new_size}
+            {stream_id, hbf_acc <> hbf_chunk, callback, new_size}
           )
 
         {conn, responses}
@@ -3330,7 +3331,10 @@ defmodule Mint.HTTP2 do
   defp start_headers_being_processed(conn, stream_id, hbf, callback) do
     hbf_size = byte_size(hbf)
     conn = assert_header_block_within_max_size(conn, hbf_size)
-    put_in(conn.headers_being_processed, {stream_id, hbf, callback, hbf_size})
+    # The fragment is a sub-binary of the socket read it arrived in, so storing it
+    # uncopied would keep the whole read alive while only its bytes count against
+    # the limit.
+    put_in(conn.headers_being_processed, {stream_id, :binary.copy(hbf), callback, hbf_size})
   end
 
   # The header block accumulated from a HEADERS frame and its trailing
