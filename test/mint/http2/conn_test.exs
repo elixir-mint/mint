@@ -4374,7 +4374,11 @@ defmodule Mint.HTTP2Test do
 
       # The server can now signal a dynamic table size of 8192 at the start of a block.
       server = Process.get(@server_pdict_key)
-      Process.put(@server_pdict_key, update_in(server.encode_table, &HPAX.resize(&1, 8192)))
+
+      Process.put(
+        @server_pdict_key,
+        put_in(server.encode_table, HPAX.resize(HPAX.new(8192), 8192))
+      )
 
       assert {:ok, %HTTP2{}, [{:status, ^ref, 200}, {:headers, ^ref, []}, {:done, ^ref}]} =
                stream_frames(conn, [
