@@ -371,14 +371,10 @@ defmodule Mint.Core.Transport.SSL do
       end
 
     with {:ok, sslsocket} <- result do
-      case setopts(sslsocket, send_opts) do
-        :ok ->
-          {:ok, sslsocket}
-
-        {:error, _reason} = error ->
-          _ = close(sslsocket)
-          error
-      end
+      # Setting the options fails when the server already closed the
+      # connection, which the next call on the socket then reports.
+      _ = setopts(sslsocket, send_opts)
+      {:ok, sslsocket}
     end
   end
 
