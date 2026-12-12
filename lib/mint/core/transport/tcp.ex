@@ -11,6 +11,11 @@ defmodule Mint.Core.Transport.TCP do
 
   @default_timeout 30_000
 
+  @default_send_opts [
+    send_timeout: 30_000,
+    send_timeout_close: true
+  ]
+
   @impl true
   def connect(address, port, opts) when is_binary(address),
     do: connect(String.to_charlist(address), port, opts)
@@ -23,7 +28,7 @@ defmodule Mint.Core.Transport.TCP do
     inet6? = Keyword.get(opts, :inet6, false)
 
     opts =
-      opts
+      (opts ++ Keyword.drop(@default_send_opts, Keyword.keys(opts)))
       |> Keyword.merge(@transport_opts)
       |> Keyword.drop([:alpn_advertised_protocols, :timeout, :inet4, :inet6])
 

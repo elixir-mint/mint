@@ -617,4 +617,49 @@ defmodule Mint.Core.Transport.SSLTest do
       Process.sleep(10)
       wait_until_passes(time_left - 10, fun)
   end
+
+  describe "connect/3 send options" do
+    setup do
+      {:ok, port} =
+        Mint.TLSTestServer.start(
+          certfile: Path.expand("../../../support/mint/certificate.pem", __DIR__),
+          keyfile: Path.expand("../../../support/mint/key.pem", __DIR__)
+        )
+
+      %{port: port}
+    end
+
+    test "sets the default send timeout with the socket backend", %{port: port} do
+      assert {:ok, socket} =
+               SSL.connect("localhost", port,
+                 inet_backend: :socket,
+                 verify: :verify_none,
+                 timeout: 1000
+               )
+
+      assert {:ok, opts} = SSL.getopts(socket, [:send_timeout, :send_timeout_close])
+      assert Enum.sort(opts) == [send_timeout: 30_000, send_timeout_close: true]
+    end
+
+    test "sets a 30 second send timeout that closes the socket by default", %{port: port} do
+      assert {:ok, socket} =
+               SSL.connect("localhost", port, verify: :verify_none, timeout: 1000)
+
+      assert {:ok, opts} = SSL.getopts(socket, [:send_timeout, :send_timeout_close])
+      assert Enum.sort(opts) == [send_timeout: 30_000, send_timeout_close: true]
+    end
+
+    test "uses the send timeout options given by the caller", %{port: port} do
+      assert {:ok, socket} =
+               SSL.connect("localhost", port,
+                 send_timeout: :infinity,
+                 send_timeout_close: false,
+                 verify: :verify_none,
+                 timeout: 1000
+               )
+
+      assert {:ok, opts} = SSL.getopts(socket, [:send_timeout, :send_timeout_close])
+      assert Enum.sort(opts) == [send_timeout: :infinity, send_timeout_close: false]
+    end
+  end
 end

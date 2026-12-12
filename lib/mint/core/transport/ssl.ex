@@ -293,6 +293,11 @@ defmodule Mint.Core.Transport.SSL do
   @default_versions [:"tlsv1.3", :"tlsv1.2"]
   @default_timeout 30_000
 
+  @default_send_opts [
+    send_timeout: 30_000,
+    send_timeout_close: true
+  ]
+
   @tunnel_cb_info {Mint.Core.Transport.SSL.Tunnel, :ssl, :ssl_closed, :ssl_error, :ssl_passive}
 
   Record.defrecordp(
@@ -327,33 +332,53 @@ defmodule Mint.Core.Transport.SSL do
     inet4? = Keyword.get(opts, :inet4, true)
     inet6? = Keyword.get(opts, :inet6, false)
 
+    # The defaults are set after connecting, because before OTP 29 :ssl puts
+    # other socket options before :inet_backend, which :gen_tcp requires first.
+    send_opts = Keyword.drop(@default_send_opts, Keyword.keys(opts))
     opts = ssl_opts(String.to_charlist(hostname), opts)
 
-    case Mint.Core.Util.address_family(address) do
-      # IP literals can only be reached over their own family, so
-      # connect once with it and ignore :inet6/:inet4.
-      family when family in [:inet, :inet6] ->
-        wrap_err(
-          :ssl.connect(address, port, Mint.Core.Util.put_address_family(opts, family), timeout)
-        )
+    result =
+      case Mint.Core.Util.address_family(address) do
+        # IP literals can only be reached over their own family, so
+        # connect once with it and ignore :inet6/:inet4.
+        family when family in [:inet, :inet6] ->
+          wrap_err(
+            :ssl.connect(address, port, Mint.Core.Util.put_address_family(opts, family), timeout)
+          )
 
-      :hostname when inet6? ->
-        # Try inet6 first, then fall back to the defaults provided by
-        # ssl/gen_tcp if connection fails.
-        case :ssl.connect(address, port, Mint.Core.Util.put_address_family(opts, :inet6), timeout) do
-          {:ok, sslsocket} ->
-            {:ok, sslsocket}
+        :hostname when inet6? ->
+          # Try inet6 first, then fall back to the defaults provided by
+          # ssl/gen_tcp if connection fails.
+          case :ssl.connect(
+                 address,
+                 port,
+                 Mint.Core.Util.put_address_family(opts, :inet6),
+                 timeout
+               ) do
+            {:ok, sslsocket} ->
+              {:ok, sslsocket}
 
-          _error when inet4? ->
-            wrap_err(:ssl.connect(address, port, opts, timeout))
+            _error when inet4? ->
+              wrap_err(:ssl.connect(address, port, opts, timeout))
 
-          error ->
-            wrap_err(error)
-        end
+            error ->
+              wrap_err(error)
+          end
 
-      :hostname ->
-        # Use the defaults provided by ssl/gen_tcp.
-        wrap_err(:ssl.connect(address, port, opts, timeout))
+        :hostname ->
+          # Use the defaults provided by ssl/gen_tcp.
+          wrap_err(:ssl.connect(address, port, opts, timeout))
+      end
+
+    with {:ok, sslsocket} <- result do
+      case setopts(sslsocket, send_opts) do
+        :ok ->
+          {:ok, sslsocket}
+
+        {:error, _reason} = error ->
+          _ = close(sslsocket)
+          error
+      end
     end
   end
 

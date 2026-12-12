@@ -1649,6 +1649,28 @@ defmodule Mint.HTTP1Test do
       assert %HTTPError{reason: :closed, closed_reason: :remote_closed} = error
     end
 
+    test "the :closed error says sending data timed out" do
+      {:ok, listen_socket} = :gen_tcp.listen(0, [:binary, active: false, recbuf: 4096])
+      {:ok, port} = :inet.port(listen_socket)
+
+      {:ok, conn} =
+        HTTP1.connect(:http, "localhost", port, transport_opts: [send_timeout: 20, sndbuf: 4096])
+
+      {:ok, _server_socket} = :gen_tcp.accept(listen_socket)
+
+      {:ok, conn, ref} = HTTP1.request(conn, "POST", "/", [], :stream)
+      {:ok, conn} = HTTP1.stream_request_body(conn, ref, :binary.copy("a", 8_388_608))
+
+      assert {:error, conn, %TransportError{reason: :timeout}} =
+               HTTP1.stream_request_body(conn, ref, "b")
+
+      refute HTTP1.open?(conn)
+
+      assert {:error, _conn, error} = HTTP1.request(conn, "GET", "/", [], nil)
+      assert %HTTPError{reason: :closed, closed_reason: :send_timeout} = error
+      assert Exception.message(error) == "the connection is closed (sending data timed out)"
+    end
+
     test "the :closed error says the server violated the protocol", %{conn: conn} do
       assert {:error, conn, %HTTPError{reason: {:unexpected_data, "X"}}, []} =
                HTTP1.stream(conn, {:tcp, conn.socket, "X"})

@@ -165,6 +165,33 @@ defmodule Mint.Core.Transport.TCPTest do
     end
   end
 
+  describe "connect/3 send options" do
+    test "sets a 30 second send timeout that closes the socket by default" do
+      {:ok, listen_socket} = :gen_tcp.listen(0, active: false)
+      {:ok, port} = :inet.port(listen_socket)
+
+      assert {:ok, socket} = TCP.connect("localhost", port, timeout: 1000)
+
+      assert {:ok, [send_timeout: 30_000, send_timeout_close: true]} =
+               TCP.getopts(socket, [:send_timeout, :send_timeout_close])
+    end
+
+    test "uses the send timeout options given by the caller" do
+      {:ok, listen_socket} = :gen_tcp.listen(0, active: false)
+      {:ok, port} = :inet.port(listen_socket)
+
+      assert {:ok, socket} =
+               TCP.connect("localhost", port,
+                 send_timeout: :infinity,
+                 send_timeout_close: false,
+                 timeout: 1000
+               )
+
+      assert {:ok, [send_timeout: :infinity, send_timeout_close: false]} =
+               TCP.getopts(socket, [:send_timeout, :send_timeout_close])
+    end
+  end
+
   defp closed_port(family, ip) do
     {:ok, socket} = :gen_tcp.listen(0, [family, ip: ip])
     {:ok, port} = :inet.port(socket)

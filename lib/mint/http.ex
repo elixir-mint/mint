@@ -398,6 +398,15 @@ defmodule Mint.HTTP do
       seconds), and may be overridden by the caller. Set to `:infinity` to
       disable the connect timeout.
 
+    * `:send_timeout` - how long, in milliseconds, sending data waits for the
+      socket to accept it before it fails with a `:timeout` error. The wait
+      includes the time it takes to send data that earlier calls queued.
+      Defaults to `30_000` (30 seconds), and may be overridden by the caller.
+      Set to `:infinity` to disable the send timeout.
+
+    * `:send_timeout_close` - if set to `true`, closes the socket when sending
+      data times out. Defaults to `true`, and may be overridden by the caller.
+
     * `:inet6` - if set to `true` enables IPv6 connection. Defaults to `false`
       and may be overridden by the caller.
 
@@ -1230,9 +1239,8 @@ defmodule Mint.HTTP do
   The value returned reflects only the protocol-level flow-control
   constraint. It does not account for the operating-system socket send
   buffer: under either protocol, `stream_request_body/3` can still block
-  when that buffer fills up. To bound this behavior, configure
-  `send_timeout` on the socket via `:transport_opts` when establishing the
-  connection (see `Mint.HTTP.connect/4`).
+  when that buffer fills up, until the `:send_timeout` transport option (30
+  seconds by default, see `Mint.HTTP.connect/4`) expires.
 
   Raises `ArgumentError` if `request_ref` is not associated with an active
   streaming request.

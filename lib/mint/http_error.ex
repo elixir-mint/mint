@@ -64,6 +64,10 @@ defmodule Mint.HTTPError do
 
       * `:recv_failed` - receiving data from the socket failed.
 
+      * `:send_timeout` - sending data took longer than the `:send_timeout`
+        transport option. Part of the data might have been sent, so the
+        connection can't be used anymore.
+
       * `:goaway` - the server sent a GOAWAY frame during the HTTP/2 handshake.
 
       * `:protocol_violation` - the client closed the connection because the server
@@ -134,6 +138,7 @@ defmodule Mint.HTTPError do
           :client_closed
           | :remote_closed
           | :recv_failed
+          | :send_timeout
           | :goaway
           | :protocol_violation
           | :server_requested_close
@@ -159,6 +164,7 @@ defmodule Mint.HTTPError do
   defp format_closed_reason(:client_closed), do: "closed with close/1"
   defp format_closed_reason(:remote_closed), do: "the server closed the socket"
   defp format_closed_reason(:recv_failed), do: "receiving data failed"
+  defp format_closed_reason(:send_timeout), do: "sending data timed out"
   defp format_closed_reason(:goaway), do: "the server sent a GOAWAY frame during the handshake"
 
   defp format_closed_reason(:protocol_violation),

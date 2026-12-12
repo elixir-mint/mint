@@ -1241,6 +1241,24 @@ defmodule Mint.HTTP2Test do
       assert {:error, :closed} = conn |> HTTP2.get_socket() |> :ssl.connection_information()
     end
 
+    @tag :with_transport_mock
+    test "the :closed error says sending data timed out", %{conn: conn} do
+      stub_with(TransportMock, Transport.SSL)
+
+      expect(TransportMock, :send, fn _socket, _data ->
+        {:error, Transport.SSL.wrap_error(:timeout)}
+      end)
+
+      assert {:error, conn, error} = HTTP2.ping(conn)
+      assert_transport_error error, :timeout
+      refute HTTP2.open?(conn)
+
+      assert {:error, _conn, error} = HTTP2.request(conn, "GET", "/", [], nil)
+      assert_http2_error error, :closed
+      assert error.closed_reason == :send_timeout
+      assert Exception.message(error) == "the connection is closed (sending data timed out)"
+    end
+
     test "the :closed error says the server violated the protocol", %{conn: conn} do
       max_window_increment = 2_147_483_647
 
@@ -1327,26 +1345,28 @@ defmodule Mint.HTTP2Test do
       end)
     end
 
-    @tag :with_transport_mock
-    test "when an SSL timeout is triggered on request", %{conn: conn} do
-      stub_with(TransportMock, Transport.SSL)
+    for body <- [nil, :stream, "XX"] do
+      @tag :with_transport_mock
+      test "when an SSL timeout is triggered on request with body #{inspect(body)}",
+           %{conn: conn} do
+        stub_with(TransportMock, Transport.SSL)
 
-      expected_window_size = HTTP2.get_window_size(conn, :connection)
+        expected_window_size = HTTP2.get_window_size(conn, :connection)
 
-      Enum.reduce([nil, :stream, "XX"], conn, fn body, conn ->
         expect(TransportMock, :send, fn _socket, data ->
           assert :ok = Transport.SSL.send(conn.socket, data)
           {:error, Transport.SSL.wrap_error(:timeout)}
         end)
 
-        assert {:error, %HTTP2{} = conn, error} = HTTP2.request(conn, "GET", "/", [], body)
+        assert {:error, %HTTP2{} = conn, error} =
+                 HTTP2.request(conn, "GET", "/", [], unquote(body))
+
         assert_transport_error error, :timeout
 
         assert HTTP2.open_request_count(conn) == 0
-        assert HTTP2.open?(conn)
+        refute HTTP2.open?(conn)
         assert HTTP2.get_window_size(conn, :connection) == expected_window_size
-        conn
-      end)
+      end
     end
 
     @tag :with_transport_mock
@@ -1370,7 +1390,7 @@ defmodule Mint.HTTP2Test do
       assert_transport_error error, :timeout
 
       assert HTTP2.open_request_count(conn) == 1
-      assert HTTP2.open?(conn)
+      refute HTTP2.open?(conn)
       assert HTTP2.get_window_size(conn, :connection) == expected_window_size
     end
 
@@ -4979,11 +4999,11 @@ defmodule Mint.HTTP2Test do
       assert_recv_frames [window_update(stream_id: 0)]
 
       expect(TransportMock, :send, fn _socket, _data ->
-        {:error, Transport.SSL.wrap_error(:timeout)}
+        {:error, Transport.SSL.wrap_error(:enobufs)}
       end)
 
       assert {:error, %HTTP2{} = conn, error} = HTTP2.refill_window(conn, ref, 70_000)
-      assert_transport_error error, :timeout
+      assert_transport_error error, :enobufs
       assert conn.streams[stream_id].receive_window_unreleased == 70_000
 
       expect(TransportMock, :send, &Transport.SSL.send/2)
@@ -5359,15 +5379,15 @@ defmodule Mint.HTTP2Test do
     @tag :with_transport_mock
     test "put_settings/2 returns an error if sending the SETTINGS frame returns an error",
          %{conn: conn} do
-      expect(TransportMock, :send, fn _socket, _data ->
-        {:error, Transport.SSL.wrap_error(:timeout)}
-      end)
+      TransportMock
+      |> expect(:send, fn _socket, _data -> {:error, Transport.SSL.wrap_error(:timeout)} end)
+      |> expect(:close, fn _socket -> :ok end)
 
       assert {:error, %HTTP2{} = conn, error} =
                HTTP2.put_settings(conn, max_concurrent_streams: 10)
 
       assert_transport_error error, :timeout
-      assert HTTP2.open?(conn)
+      refute HTTP2.open?(conn)
     end
 
     test "get_server_setting/2 can be used to read server settings", %{conn: conn} do
@@ -6072,6 +6092,21 @@ defmodule Mint.HTTP2Test do
       assert_recv_frames [ping(opaque_data: ^opaque_data)]
     end
 
+    @tag connect_options: [
+           mode: :passive,
+           transport_opts: [verify: :verify_none, send_timeout: 200]
+         ]
+    test "closes the connection when replying to the server's PINGs times out", %{conn: conn} do
+      %TestServer{socket: server_socket} = Process.get(@server_pdict_key)
+      :ok = :ssl.setopts(server_socket, active: false)
+      ping = IO.iodata_to_binary(Frame.encode(ping(opaque_data: :binary.copy(<<0>>, 8))))
+      pings = :binary.copy(ping, 1000)
+      spawn_link(fn -> send_until_error(server_socket, pings) end)
+
+      assert {:error, conn, %TransportError{reason: :timeout}, []} = recv_until_error(conn)
+      refute HTTP2.open?(conn)
+    end
+
     test "if the server sends a PING ack but no PING requests are pending we emit a warning",
          %{conn: conn} do
       opaque_data = :binary.copy(<<0>>, 8)
@@ -6347,6 +6382,20 @@ defmodule Mint.HTTP2Test do
   defp server_get_socket() do
     server = Process.get(@server_pdict_key)
     server.socket
+  end
+
+  defp send_until_error(socket, data) do
+    case :ssl.send(socket, data) do
+      :ok -> send_until_error(socket, data)
+      {:error, _reason} -> :ok
+    end
+  end
+
+  defp recv_until_error(conn) do
+    case HTTP2.recv(conn, 0, 1_000) do
+      {:ok, conn, _responses} -> recv_until_error(conn)
+      error -> error
+    end
   end
 
   defp server_encode_frames(frames) do

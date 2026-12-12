@@ -3478,6 +3478,10 @@ defmodule Mint.HTTP2 do
         _ = transport.close(socket)
         throw({:mint, %{conn | state: :closed, closed_reason: :remote_closed}, error})
 
+      {:error, %TransportError{reason: :timeout} = error} ->
+        _ = transport.close(socket)
+        throw({:mint, %{conn | state: :closed, closed_reason: :send_timeout}, error})
+
       {:error, reason} ->
         throw({:mint, conn, reason})
     end
@@ -3490,9 +3494,18 @@ defmodule Mint.HTTP2 do
   # socket is reported when it's read.
   defp send_while_reading!(conn, bytes) do
     case conn.transport.send(conn.socket, bytes) do
-      :ok -> conn
-      {:error, %TransportError{reason: :closed}} -> conn
-      {:error, reason} -> throw({:mint, conn, reason})
+      :ok ->
+        conn
+
+      {:error, %TransportError{reason: :closed}} ->
+        conn
+
+      {:error, %TransportError{reason: :timeout} = error} ->
+        _ = conn.transport.close(conn.socket)
+        throw({:mint, %{conn | state: :closed, closed_reason: :send_timeout}, error})
+
+      {:error, reason} ->
+        throw({:mint, conn, reason})
     end
   end
 
