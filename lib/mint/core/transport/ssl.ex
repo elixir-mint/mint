@@ -686,10 +686,20 @@ defmodule Mint.Core.Transport.SSL do
     |> Enum.map(&:public_key.pem_entry_decode/1)
   end
 
+  # :public_key.cacerts_get/0 keeps the OS certificates that decode as :otp,
+  # which accepts some that :plain rejects, such as a countryName encoded as a
+  # UTF8String. Those records are left out of the partial_chain anchors.
   defp decode_cacerts(certs) do
-    Enum.map(certs, fn
-      cert when is_binary(cert) -> :public_key.pkix_decode_cert(cert, :plain)
-      {:cert, der, _otp_certificate} -> :public_key.pkix_decode_cert(der, :plain)
+    Enum.flat_map(certs, fn
+      cert when is_binary(cert) ->
+        [:public_key.pkix_decode_cert(cert, :plain)]
+
+      {:cert, der, _otp_certificate} ->
+        try do
+          [:public_key.pkix_decode_cert(der, :plain)]
+        rescue
+          _ -> []
+        end
     end)
   end
 

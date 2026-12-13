@@ -301,6 +301,31 @@ defmodule Mint.Core.Transport.SSLTest do
 
       SSL.close(socket)
     end
+
+    test "connects when a :public_key.cacerts_get/0 record only decodes as :otp" do
+      %{server_config: server_config} =
+        TestCertificates.pkix_test_chain(hostname: "localhost", intermediates: 1)
+
+      [intermediate] = Enum.reject(server_config[:cacerts], &:public_key.pkix_is_self_signed/1)
+      {:ok, port} = TLSTestServer.start(server_config)
+
+      utf8_country = TestCertificates.with_utf8_country_name(intermediate)
+
+      cacerts =
+        for der <- [utf8_country, intermediate] do
+          {:cert, der, :public_key.pkix_decode_cert(der, :otp)}
+        end
+
+      assert {:ok, socket} =
+               SSL.connect("localhost", port,
+                 cacerts: cacerts,
+                 log_alert: false,
+                 reuse_sessions: false,
+                 timeout: 5_000
+               )
+
+      SSL.close(socket)
+    end
   end
 
   describe "connect/3" do
