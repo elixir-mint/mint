@@ -77,4 +77,16 @@ defmodule Mint.TestCertificates do
 
     :public_key.pkix_sign(tbs, key)
   end
+
+  # Returns a copy of the given certificate with its countryName attributes
+  # encoded as a UTF8String instead of the PrintableString X.520 requires,
+  # which :otp decoding accepts and :plain decoding rejects from OTP 28. Only the string
+  # tag changes, so the signature no longer matches the contents.
+  def with_utf8_country_name(cert_der) do
+    printable = <<0x06, 0x03, 0x55, 0x04, 0x06, 0x13>>
+    utf8 = <<0x06, 0x03, 0x55, 0x04, 0x06, 0x0C>>
+    patched = :binary.replace(cert_der, printable, utf8, [:global])
+    true = patched != cert_der
+    patched
+  end
 end
