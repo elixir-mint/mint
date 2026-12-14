@@ -422,6 +422,9 @@ defmodule Mint.HTTP do
 
     * `:alpn_advertised_protocols` - managed by Mint. Cannot be overridden.
 
+    * `:handshake` - Mint requires a full TLS handshake. Passing `:hello` raises
+      an `ArgumentError`.
+
     * `:cacerts` - certificates of types `:ssl.client_cacerts()`.
       If `:verify` is set to `:verify_peer` (the default) and
       no CA trust store is specified using the `:cacertfile` or `:cacerts`

@@ -67,6 +67,22 @@ defmodule Mint.IntegrationTest do
     end
   end
 
+  test "closes the proxy socket when calculating the tunnel deadline raises" do
+    {:ok, listener} = :gen_tcp.listen(0, active: false)
+    {:ok, port} = :inet.port(listener)
+
+    for scheme <- [:http, :socks5] do
+      assert_raise ArithmeticError, fn ->
+        HTTP.connect(:https, "localhost", 443,
+          proxy: {scheme, "localhost", port, [tunnel_timeout: :infinity]}
+        )
+      end
+
+      assert {:ok, socket} = :gen_tcp.accept(listener, 1000)
+      assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1000)
+    end
+  end
+
   describe "ssl certificate verification" do
     @tag :capture_log
     test "bad certificate" do

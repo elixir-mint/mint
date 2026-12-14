@@ -248,6 +248,29 @@ defmodule Mint.SOCKSProxyTest do
     assert :gen_tcp.accept(listen_socket, 100) == {:error, :timeout}
   end
 
+  test "closes the tunnel when setting up the origin connection raises" do
+    {listener, origin_port} = listen()
+
+    for {error, opts} <- [
+          {CaseClauseError, [protocols: []]},
+          {File.Error, [transport_opts: [cacertfile: "missing-ca.pem"]]}
+        ] do
+      {proxy_port, _ref} = start_socks_proxy()
+
+      assert_raise error, fn ->
+        HTTP.connect(
+          :https,
+          "localhost",
+          origin_port,
+          [proxy: {:socks5, "localhost", proxy_port, []}] ++ opts
+        )
+      end
+
+      assert {:ok, socket} = :gen_tcp.accept(listener, 1000)
+      assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1000)
+    end
+  end
+
   test "a proxy that stalls the handshake yields a tunnel timeout error" do
     proxy_port = start_silent_proxy()
 

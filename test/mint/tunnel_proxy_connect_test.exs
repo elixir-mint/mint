@@ -57,6 +57,48 @@ defmodule Mint.TunnelProxyConnectTest do
     assert merge_body(rest, request) == "hello"
   end
 
+  test "CONNECT accepts a headerless response with optional or streamed responses enabled" do
+    for opts <- [[optional_responses: [:status_reason]], [stream_headers: true]] do
+      {origin_port, _ref} = start_tls_origin()
+      {proxy_port, _ref} = start_connect_proxy("HTTP/1.1 200 Connection established\r\n\r\n")
+
+      assert {:ok, conn} =
+               HTTP.connect(:https, "localhost", origin_port,
+                 proxy: {:http, "localhost", proxy_port, opts},
+                 transport_opts: [verify: :verify_none]
+               )
+
+      assert {:ok, conn, _ref} = HTTP.request(conn, "GET", "/", [], nil)
+      assert {:ok, conn, _responses} = receive_stream(conn)
+      HTTP.close(conn)
+    end
+  end
+
+  test "closes the tunnel when setting up the origin connection raises" do
+    {:ok, listener} = :gen_tcp.listen(0, active: false)
+    {:ok, origin_port} = :inet.port(listener)
+
+    for {error, address, opts} <- [
+          {ArgumentError, {127, 0, 0, 1}, []},
+          {CaseClauseError, "localhost", [protocols: []]},
+          {File.Error, "localhost", [transport_opts: [cacertfile: "missing-ca.pem"]]}
+        ] do
+      {proxy_port, _ref} = start_connect_proxy("HTTP/1.1 200 OK\r\n\r\n")
+
+      assert_raise error, fn ->
+        HTTP.connect(
+          :https,
+          address,
+          origin_port,
+          [proxy: {:http, "localhost", proxy_port, []}] ++ opts
+        )
+      end
+
+      assert {:ok, socket} = :gen_tcp.accept(listener, 1000)
+      assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1000)
+    end
+  end
+
   test "a proxy that stalls the CONNECT response yields a tunnel timeout error" do
     proxy_port = start_silent_proxy()
 

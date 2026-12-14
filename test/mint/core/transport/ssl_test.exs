@@ -359,6 +359,17 @@ defmodule Mint.Core.Transport.SSLTest do
       end
     end
 
+    test "rejects a paused handshake before trying IPv6 or falling back to IPv4" do
+      {:ok, listener} = :gen_tcp.listen(0, [:inet6, active: false])
+      {:ok, port} = :inet.port(listener)
+
+      assert_raise ArgumentError, ~r/handshake/, fn ->
+        SSL.connect("localhost", port, inet6: true, handshake: :hello, timeout: 100)
+      end
+
+      assert {:error, :timeout} = :gen_tcp.accept(listener, 100)
+    end
+
     test "can connect to IPv6 addresses" do
       ssl_opts = [
         :inet6,

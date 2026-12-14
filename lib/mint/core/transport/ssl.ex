@@ -477,6 +477,11 @@ defmodule Mint.Core.Transport.SSL do
   end
 
   defp ssl_opts(hostname, opts) do
+    if {:handshake, :hello} in opts do
+      raise ArgumentError,
+            "Mint requires a full TLS handshake and does not support handshake: :hello"
+    end
+
     default_ssl_opts(hostname)
     |> Keyword.merge(opts)
     |> Keyword.merge(@transport_opts)

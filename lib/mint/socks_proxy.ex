@@ -30,13 +30,21 @@ defmodule Mint.SOCKSProxy do
 
     with {:ok, request} <- connect_request(address, port),
          {:ok, socket} <- TCP.connect(proxy_address, proxy_port, transport_opts) do
-      deadline = timeout_deadline(proxy_opts)
+      try do
+        deadline = timeout_deadline(proxy_opts)
 
-      with :ok <- authenticate(socket, credentials, deadline),
-           :ok <- request_connect(socket, request, deadline),
-           {:ok, conn} <- Negotiate.upgrade(:http, socket, scheme, hostname, port, opts) do
-        {:ok, conn}
+        with :ok <- authenticate(socket, credentials, deadline),
+             :ok <- request_connect(socket, request, deadline) do
+          Negotiate.upgrade(:http, socket, scheme, hostname, port, opts)
+        end
+      rescue
+        error ->
+          _ = TCP.close(socket)
+          reraise error, __STACKTRACE__
       else
+        {:ok, conn} ->
+          {:ok, conn}
+
         {:error, reason} ->
           _ = TCP.close(socket)
           {:error, reason}

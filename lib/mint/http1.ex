@@ -284,6 +284,10 @@ defmodule Mint.HTTP1 do
         :ok = transport.close(socket)
         {:error, reason}
     end
+  rescue
+    error ->
+      _ = Util.scheme_to_transport(scheme).close(socket)
+      reraise error, __STACKTRACE__
   end
 
   defp validate_optional_response_values(opts) do

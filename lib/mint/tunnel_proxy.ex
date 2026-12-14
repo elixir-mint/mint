@@ -6,54 +6,45 @@ defmodule Mint.TunnelProxy do
   @tunnel_timeout 30_000
 
   @spec connect(tuple(), tuple()) :: {:ok, Mint.HTTP.t()} | {:error, term()}
-  def connect(proxy, host) do
-    case establish_proxy(proxy, host) do
-      {:ok, conn} -> upgrade_connection(conn, proxy, host)
-      {:error, reason} -> {:error, reason}
+  def connect({proxy_scheme, proxy_address, proxy_port, proxy_opts}, host) do
+    {_scheme, address, port, opts} = host
+    authority = connect_authority(address, port, opts)
+
+    # CONNECT expects a status and one complete header list, even when it is empty.
+    proxy_opts = Keyword.drop(proxy_opts, [:optional_responses, :stream_headers])
+
+    with :ok <- validate_authority(authority, port),
+         {:ok, conn} <- HTTP1.connect(proxy_scheme, proxy_address, proxy_port, proxy_opts) do
+      establish_proxy(conn, proxy_scheme, proxy_opts, authority, host)
+    else
+      {:error, reason} -> {:error, wrap_in_proxy_error(reason)}
     end
   end
 
-  defp establish_proxy(proxy, host) do
-    {proxy_scheme, proxy_address, proxy_port, proxy_opts} = proxy
-    {_scheme, address, port, opts} = host
+  defp establish_proxy(conn, proxy_scheme, proxy_opts, authority, {scheme, address, port, opts}) do
+    timeout_deadline = timeout_deadline(proxy_opts)
+    headers = connect_headers(opts, authority)
 
-    authority = connect_authority(address, port, opts)
-
-    with :ok <- validate_authority(authority, port),
-         {:ok, conn} <- HTTP1.connect(proxy_scheme, proxy_address, proxy_port, proxy_opts),
-         timeout_deadline = timeout_deadline(proxy_opts),
-         headers = connect_headers(opts, authority),
-         {:ok, conn, ref} <- HTTP1.request(conn, "CONNECT", authority, headers, nil),
-         {:ok, proxy_headers} <- receive_response(conn, ref, timeout_deadline) do
-      {:ok, HTTP1.put_proxy_headers(conn, proxy_headers)}
+    # Note that we may leak messages if the server sent data after the CONNECT response
+    with {:ok, conn, ref} <- HTTP1.request(conn, "CONNECT", authority, headers, nil),
+         {:ok, proxy_headers} <- receive_response(conn, ref, timeout_deadline),
+         hostname = Mint.Core.Util.hostname(opts, address),
+         socket = HTTP1.get_socket(conn),
+         {:ok, conn} <- Negotiate.upgrade(proxy_scheme, socket, scheme, hostname, port, opts) do
+      {:ok, HTTP.put_proxy_headers(conn, proxy_headers)}
     else
       {:error, reason} ->
+        {:ok, _conn} = HTTP1.close(conn)
         {:error, wrap_in_proxy_error(reason)}
 
       {:error, conn, reason} ->
         {:ok, _conn} = HTTP1.close(conn)
         {:error, wrap_in_proxy_error(reason)}
     end
-  end
-
-  defp upgrade_connection(
-         conn,
-         {proxy_scheme, _proxy_address, _proxy_port, _proxy_opts} = _proxy,
-         {scheme, address, port, opts} = _host
-       ) do
-    hostname = Mint.Core.Util.hostname(opts, address)
-    proxy_headers = HTTP1.get_proxy_headers(conn)
-    socket = HTTP1.get_socket(conn)
-
-    # Note that we may leak messages if the server sent data after the CONNECT response
-    case Negotiate.upgrade(proxy_scheme, socket, scheme, hostname, port, opts) do
-      {:ok, conn} ->
-        {:ok, HTTP.put_proxy_headers(conn, proxy_headers)}
-
-      {:error, reason} ->
-        _ = Mint.Core.Util.scheme_to_transport(proxy_scheme).close(socket)
-        {:error, wrap_in_proxy_error(reason)}
-    end
+  rescue
+    error ->
+      _ = HTTP1.close(conn)
+      reraise error, __STACKTRACE__
   end
 
   defp receive_response(conn, ref, timeout_deadline) do
