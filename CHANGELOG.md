@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.12.1
+
+### Bug Fixes and Improvements
+
+  * Leave OS trust store certificates from `:public_key.cacerts_get/0` that don't decode as `:plain` out of the default `partial_chain` handler's anchors. Previously, every HTTPS connection using the default trust store raised a `MatchError` when the OS trust store held such a certificate, for example in the macOS System keychain.
+  * Decode the `:cacerts` certificates for the default `partial_chain` handler when `:ssl` calls it. Previously, each connection process kept its own decoded copy of the whole `:cacerts` trust store, about 1.3 MB more per connection with the macOS OS store, and a `:cacerts` entry that doesn't decode as `:plain` raised from `connect/4`.
+  * Close the TLS socket when ALPN negotiation fails.
+  * Close the socket when HTTP/1 connection setup, `CONNECT` tunnel setup or SOCKS5 proxy setup raises.
+  * Raise an `ArgumentError` for the `handshake: :hello` TLS option.
+  * Establish `CONNECT` tunnels when the proxy options set `optional_responses: [:status_reason]` or `stream_headers: true`.
+  * Add `{:status_reason, ref, reason}` to the `Mint.Types.response()` type.
+
 ## v1.12.0
 
 This is a minor version bump. Please do upgrade from 1.11.x versions as it contains fixes for six recently-published CVEs. TCP and TLS connections now have a default `send_timeout` of 30 seconds, the default cipher list no longer includes the RFC 7540 blocklisted and CCM_8 cipher suites, and a trust store that holds only an end-entity certificate that isn't self-signed no longer trusts that certificate's server (the connection fails with `unknown_ca`, as with `:ssl`).
