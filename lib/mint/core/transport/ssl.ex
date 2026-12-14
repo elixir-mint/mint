@@ -635,9 +635,12 @@ defmodule Mint.Core.Transport.SSL do
       opts
     else
       case Keyword.fetch(opts, :cacerts) do
+        # The certificates are decoded when :ssl calls the handler. The closure
+        # goes to every :ssl connection process, and decoding them here would
+        # keep a decoded copy of the trust store in each one, where
+        # :public_key.cacerts_get/0 records are shared from persistent_term.
         {:ok, cacerts} ->
-          cacerts = decode_cacerts(cacerts)
-          fun = &partial_chain(cacerts, &1)
+          fun = fn certs -> partial_chain(decode_cacerts(cacerts), certs) end
           Keyword.put(opts, :partial_chain, fun)
 
         :error ->
