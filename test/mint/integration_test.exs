@@ -25,6 +25,29 @@ defmodule Mint.IntegrationTest do
              ] = responses
     end
 
+    test "closes the socket when HTTP/2 is required and the server doesn't negotiate a protocol" do
+      %{server_config: server_config, client_config: client_config} =
+        TestCertificates.pkix_test_chain()
+
+      {:ok, listener} = :ssl.listen(0, [active: false] ++ server_config)
+      {:ok, {_address, port}} = :ssl.sockname(listener)
+
+      server =
+        Task.async(fn ->
+          {:ok, socket} = :ssl.transport_accept(listener)
+          {:ok, socket} = :ssl.handshake(socket, 5000)
+          :ssl.recv(socket, 0, 2000)
+        end)
+
+      assert {:error, %TransportError{reason: :protocol_not_negotiated}} =
+               HTTP.connect(:https, "localhost", port,
+                 protocols: [:http2],
+                 transport_opts: [cacerts: client_config[:cacerts]]
+               )
+
+      assert {:error, :closed} = Task.await(server)
+    end
+
     test "SSL - select HTTP2" do
       assert {:ok, conn} =
                HTTP.connect(:https, HttpBin.host(), HttpBin.https_port(),

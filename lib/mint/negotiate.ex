@@ -140,9 +140,11 @@ defmodule Mint.Negotiate do
         HTTP1.initiate(scheme, socket, hostname, port, opts)
 
       {:ok, protocol} ->
+        _ = transport.close(socket)
         {:error, %TransportError{reason: {:bad_alpn_protocol, protocol}}}
 
       {:error, %TransportError{} = error} ->
+        _ = transport.close(socket)
         {:error, error}
     end
   end
