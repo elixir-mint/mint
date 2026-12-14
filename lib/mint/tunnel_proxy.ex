@@ -10,8 +10,8 @@ defmodule Mint.TunnelProxy do
     {_scheme, address, port, opts} = host
     authority = connect_authority(address, port, opts)
 
-    # CONNECT expects a status and one complete header list, even when it is empty.
-    proxy_opts = Keyword.drop(proxy_opts, [:optional_responses, :stream_headers])
+    # CONNECT expects one complete header list, even when it is empty.
+    proxy_opts = Keyword.delete(proxy_opts, :stream_headers)
 
     with :ok <- validate_authority(authority, port),
          {:ok, conn} <- HTTP1.connect(proxy_scheme, proxy_address, proxy_port, proxy_opts) do
@@ -87,6 +87,9 @@ defmodule Mint.TunnelProxy do
 
       {:status, ^ref, status} ->
         {:error, wrap_error({:proxy, {:unexpected_status, status}})}
+
+      {:status_reason, ^ref, _reason} ->
+        handle_responses(ref, timeout_deadline, responses)
 
       {:headers, ^ref, headers} when responses == [] or responses == [{:done, ref}] ->
         {:done, headers}

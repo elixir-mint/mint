@@ -74,6 +74,20 @@ defmodule Mint.TunnelProxyConnectTest do
     end
   end
 
+  test "invalid optional responses raise and close the proxy socket" do
+    {:ok, listener} = :gen_tcp.listen(0, active: false)
+    {:ok, port} = :inet.port(listener)
+
+    assert_raise ArgumentError, ~r/invalid :optional_responses/, fn ->
+      HTTP.connect(:https, "localhost", 443,
+        proxy: {:http, "localhost", port, [optional_responses: [:invalid], tunnel_timeout: 100]}
+      )
+    end
+
+    assert {:ok, socket} = :gen_tcp.accept(listener, 1000)
+    assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1000)
+  end
+
   test "closes the tunnel when setting up the origin connection raises" do
     {:ok, listener} = :gen_tcp.listen(0, active: false)
     {:ok, origin_port} = :inet.port(listener)
