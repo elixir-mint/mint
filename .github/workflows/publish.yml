@@ -23,12 +23,12 @@ jobs:
       contents: write # create the version tag and the GitHub release
       id-token: write # the OIDC token mix hex.publish exchanges with Workload Identity
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install OTP and Elixir
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: "29.0"
           elixir-version: "1.20"
