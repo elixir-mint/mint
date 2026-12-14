@@ -1850,6 +1850,22 @@ defmodule Mint.HTTP1Test do
     assert HTTP1.open_request_count(conn) == 0
   end
 
+  test "connect/4 closes the socket when option validation raises" do
+    {:ok, listener} = :gen_tcp.listen(0, active: false)
+    {:ok, port} = :inet.port(listener)
+
+    for option <- [
+          mode: :invalid,
+          log: :invalid,
+          max_header_list_size: 0,
+          optional_responses: [:invalid]
+        ] do
+      assert_raise ArgumentError, fn -> HTTP1.connect(:http, "localhost", port, [option]) end
+      assert {:ok, socket} = :gen_tcp.accept(listener, 1000)
+      assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1000)
+    end
+  end
+
   test "connect/4 raises if :mode is not :active/:passive", %{port: port} do
     message = "the :mode option must be either :active or :passive, got: :something_else"
 

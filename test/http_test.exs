@@ -12,6 +12,22 @@ defmodule Mint.HTTPTest do
     [conn: conn, server_socket: server_socket]
   end
 
+  test "initiate/5 closes the socket on protocol selection errors", %{server_socket: socket} do
+    for {result, reason} <- [
+          {{:ok, "other"}, {:bad_alpn_protocol, "other"}},
+          {{:error, %Mint.TransportError{reason: :closed}}, :closed}
+        ] do
+      TransportMock
+      |> Mox.expect(:negotiated_protocol, fn ^socket -> result end)
+      |> Mox.expect(:close, fn ^socket -> :ok end)
+
+      assert {:error, %Mint.TransportError{reason: ^reason}} =
+               HTTP.initiate(TransportMock, socket, "localhost", 443, [])
+
+      Mox.verify!(TransportMock)
+    end
+  end
+
   describe "request_body_window/2" do
     test "returns :infinity for an HTTP/1 streaming request", %{conn: conn} do
       {:ok, conn, ref} = HTTP.request(conn, "GET", "/", [], :stream)

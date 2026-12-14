@@ -35,6 +35,7 @@ defmodule Mint.Types do
   """
   @type response() ::
           {:status, request_ref(), status()}
+          | {:status_reason, request_ref(), reason_phrase :: binary()}
           | {:headers, request_ref(), headers()}
           | {:data, request_ref(), body_chunk :: binary()}
           | {:done, request_ref()}

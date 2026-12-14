@@ -1530,12 +1530,8 @@ defmodule Mint.HTTP2 do
     transport = Util.scheme_to_transport(:https)
 
     with {:ok, socket} <- transport.connect(address, port, transport_opts),
-         {:ok, protocol} <- transport.negotiated_protocol(socket) do
-      if protocol == "h2" do
-        {:ok, socket}
-      else
-        {:error, transport.wrap_error({:bad_alpn_protocol, protocol})}
-      end
+         :ok <- check_negotiated_protocol(:https, socket) do
+      {:ok, socket}
     end
   end
 

@@ -25,6 +25,29 @@ defmodule Mint.IntegrationTest do
              ] = responses
     end
 
+    test "closes the socket when HTTP/2 is required and the server doesn't negotiate a protocol" do
+      %{server_config: server_config, client_config: client_config} =
+        TestCertificates.pkix_test_chain()
+
+      {:ok, listener} = :ssl.listen(0, [active: false] ++ server_config)
+      {:ok, {_address, port}} = :ssl.sockname(listener)
+
+      server =
+        Task.async(fn ->
+          {:ok, socket} = :ssl.transport_accept(listener)
+          {:ok, socket} = :ssl.handshake(socket, 5000)
+          :ssl.recv(socket, 0, 2000)
+        end)
+
+      assert {:error, %TransportError{reason: :protocol_not_negotiated}} =
+               HTTP.connect(:https, "localhost", port,
+                 protocols: [:http2],
+                 transport_opts: [cacerts: client_config[:cacerts]]
+               )
+
+      assert {:error, :closed} = Task.await(server)
+    end
+
     test "SSL - select HTTP2" do
       assert {:ok, conn} =
                HTTP.connect(:https, HttpBin.host(), HttpBin.https_port(),
@@ -41,6 +64,22 @@ defmodule Mint.IntegrationTest do
                {:data, ^request, <<_>>},
                {:done, ^request}
              ] = responses
+    end
+  end
+
+  test "closes the proxy socket when calculating the tunnel deadline raises" do
+    {:ok, listener} = :gen_tcp.listen(0, active: false)
+    {:ok, port} = :inet.port(listener)
+
+    for scheme <- [:http, :socks5] do
+      assert_raise ArithmeticError, fn ->
+        HTTP.connect(:https, "localhost", 443,
+          proxy: {scheme, "localhost", port, [tunnel_timeout: :infinity]}
+        )
+      end
+
+      assert {:ok, socket} = :gen_tcp.accept(listener, 1000)
+      assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1000)
     end
   end
 
