@@ -2659,6 +2659,17 @@ defmodule Mint.HTTP1Test do
       refute_receive {:tcp, ^server_socket, _data}
     end
 
+    test "trailer headers with obs-text are sent as is",
+         %{conn: conn, server_socket: server_socket} do
+      {:ok, conn, ref} = HTTP1.request(conn, "POST", "/", [], :stream)
+      _request = receive_request_string(server_socket)
+
+      assert {:ok, _conn} =
+               HTTP1.stream_request_body(conn, ref, {:eof, [{"x-name", "Ren\xC3\xA9"}]})
+
+      assert receive_request_string(server_socket) == "0\r\nx-name: Ren\xC3\xA9\r\n\r\n"
+    end
+
     test "pipeline", %{conn: conn} do
       {:ok, conn, ref1} = HTTP1.request(conn, "GET", "/", [], :stream)
       {:ok, conn} = HTTP1.stream_request_body(conn, ref1, "hello")

@@ -11,6 +11,7 @@ defmodule Mint.HTTP1.Parse do
   defmacro is_whitespace(char), do: quote(do: unquote(char) in ~c"\s\t")
   defmacro is_comma(char), do: quote(do: unquote(char) == ?,)
   defmacro is_vchar(char), do: quote(do: unquote(char) in 33..126)
+  defmacro is_obs_text(char), do: quote(do: unquote(char) in 0x80..0xFF)
 
   defmacro is_hex_digit(char) do
     quote do
