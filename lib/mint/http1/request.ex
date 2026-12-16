@@ -77,10 +77,12 @@ defmodule Mint.HTTP1.Request do
     :ok
   end
 
+  # RFC 9110 5.5: field-vchar = VCHAR / obs-text, with SP and HTAB between them.
+  # Every other control character, CR, LF and NUL among them, is rejected.
   defp validate_header_value!(name, value) do
     _ =
       for <<char <- value>> do
-        unless is_vchar(char) or char in ~c"\s\t" do
+        unless is_vchar(char) or is_obs_text(char) or char in ~c"\s\t" do
           throw({:mint, {:invalid_header_value, name, value}})
         end
       end
