@@ -1642,7 +1642,7 @@ defmodule Mint.HTTP1 do
   end
 
   def format_error({:invalid_header_value, name, value}) do
-    "invalid value for header (only printable ASCII characters are allowed) " <>
+    "invalid value for header (only HTAB, SP, VCHAR, and obs-text characters are allowed) " <>
       "#{inspect(name)}: #{inspect(value)}"
   end
 

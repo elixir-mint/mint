@@ -80,7 +80,7 @@ defmodule Mint.HTTP1.Request do
   defp validate_header_value!(name, value) do
     _ =
       for <<char <- value>> do
-        unless is_vchar(char) or char in ~c"\s\t" do
+        unless is_vchar(char) or char in ~c"\s\t" or char >= 0x80 do
           throw({:mint, {:invalid_header_value, name, value}})
         end
       end

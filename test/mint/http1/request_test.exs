@@ -48,6 +48,26 @@ defmodule Mint.HTTP1.RequestTest do
                {:error, {:invalid_header_value, "foo", "bar\r\n"}}
     end
 
+    test "header value with obs-text is accepted" do
+      value = "caf\xE9"
+      assert {:ok, data} = Request.encode("GET", "/", [{"foo", value}], nil)
+      assert IO.iodata_to_binary(data) =~ "foo: " <> value
+    end
+
+    test "trailer header value with obs-text is accepted" do
+      value = "caf\xE9"
+
+      assert IO.iodata_to_binary(Request.encode_chunk({:eof, [{"foo", value}]})) =~
+               "foo: " <> value
+    end
+
+    test "control characters in header values are still rejected" do
+      for value <- ["bar\x01", "bar\x7F"] do
+        assert Request.encode("GET", "/", [{"foo", value}], nil) ==
+                 {:error, {:invalid_header_value, "foo", value}}
+      end
+    end
+
     test "method with CRLF is rejected" do
       method = "GET / HTTP/1.1\r\nX-Smuggled: 1\r\nGET /admin"
 
