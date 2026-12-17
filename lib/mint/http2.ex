@@ -369,7 +369,7 @@ defmodule Mint.HTTP2 do
       See the "Closed connection" section in the module documentation for more information.
 
     * `:too_many_concurrent_requests` - when the maximum number of concurrent requests
-      allowed by the server is reached. To find out what this limit is, use `get_setting/2`
+      allowed by the server is reached. To find out what this limit is, use `get_server_setting/2`
       with the `:max_concurrent_streams` setting name. It's also returned for a promised
       request whose pushed response is refused because it would exceed the client's
       `:max_concurrent_streams` setting.
@@ -853,7 +853,7 @@ defmodule Mint.HTTP2 do
 
   ## Examples
 
-      {:ok, conn, ref} = Mint.HTTP2.request(conn, "GET", "/", _headers = [])
+      {:ok, conn, ref} = Mint.HTTP2.request(conn, "GET", "/", _headers = [], _body = nil)
       {:ok, conn} = Mint.HTTP2.cancel_request(conn, ref)
 
   """
