@@ -962,7 +962,7 @@ defmodule Mint.HTTP do
 
   Now, we can see an example of a workflow involving `stream/2`.
 
-      {:ok, conn, request_ref} = Mint.HTTP.request(conn, "GET", "/", _headers = [])
+      {:ok, conn, request_ref} = Mint.HTTP.request(conn, "GET", "/", _headers = [], _body = nil)
 
       {:ok, conn, responses} = receive_next_and_stream(conn)
       responses
@@ -995,7 +995,7 @@ defmodule Mint.HTTP do
 
   ## Examples
 
-      {:ok, conn, _ref} = Mint.HTTP.request(conn, "GET", "/", [])
+      {:ok, conn, _ref} = Mint.HTTP.request(conn, "GET", "/", [], nil)
       Mint.HTTP.open_request_count(conn)
       #=> 1
 
