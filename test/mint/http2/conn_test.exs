@@ -2809,7 +2809,37 @@ defmodule Mint.HTTP2Test do
       assert HTTP2.open?(conn)
     end
 
-    test "a body shorter than a very large content-length header is a stream error",
+    test "a body shorter than a large valid content-length header is a stream error",
+         %{conn: conn} do
+      {conn, ref} = open_request(conn)
+
+      assert_recv_frames [headers(stream_id: stream_id)]
+
+      content_length = Integer.to_string(0xFFFFFFFFFFFFFFFF)
+
+      assert {:ok, %HTTP2{} = conn, responses} =
+               stream_frames(conn, [
+                 {:headers, stream_id, [{":status", "200"}, {"content-length", content_length}],
+                  [:end_headers]},
+                 data(stream_id: stream_id, data: "hi", flags: set_flags(:data, [:end_stream]))
+               ])
+
+      assert [
+               {:status, ^ref, 200},
+               {:headers, ^ref, _},
+               {:data, ^ref, "hi"},
+               {:error, ^ref, error}
+             ] = responses
+
+      assert_http2_error error, {:protocol_error, debug_data}
+      refute debug_data =~ content_length
+      assert debug_data =~ "body is 2 bytes, which doesn't match the content-length header"
+
+      assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :protocol_error)]
+      assert HTTP2.open?(conn)
+    end
+
+    test "a content-length header exceeding the 64-bit limit is a stream error",
          %{conn: conn} do
       {conn, ref} = open_request(conn)
 
@@ -2828,26 +2858,25 @@ defmodule Mint.HTTP2Test do
                    stream_id: stream_id,
                    hbf: hbf2,
                    flags: set_flags(:continuation, [:end_headers])
-                 ),
-                 data(stream_id: stream_id, data: "hi", flags: set_flags(:data, [:end_stream]))
+                 )
                ])
 
-      assert [
-               {:status, ^ref, 200},
-               {:headers, ^ref, _},
-               {:data, ^ref, "hi"},
-               {:error, ^ref, error}
-             ] = responses
-
-      assert_http2_error error, {:protocol_error, debug_data}
-      refute debug_data =~ "1111111111"
-      assert debug_data =~ "body is 2 bytes, which doesn't match the content-length header"
+      assert [{:error, ^ref, error}] = responses
+      assert_http2_error error, {:invalid_content_length_header, ^content_length}
 
       assert_recv_frames [rst_stream(stream_id: ^stream_id, error_code: :protocol_error)]
       assert HTTP2.open?(conn)
     end
 
-    for value <- ["abc", "-1", "", "1a", "+1"] do
+    for value <- [
+          "abc",
+          "-1",
+          "",
+          "1a",
+          "+1",
+          Integer.to_string(0xFFFFFFFFFFFFFFFF + 1),
+          "0" <> Integer.to_string(0xFFFFFFFFFFFFFFFF)
+        ] do
       test "a content-length header of #{inspect(value)} is a stream error", %{conn: conn} do
         {conn, ref} = open_request(conn)
 

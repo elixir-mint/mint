@@ -143,6 +143,24 @@ defmodule Mint.HTTP1.ParseTest do
              {:error, {:invalid_content_length_header, "0x10"}}
   end
 
+  test "content_length_header/1 limits the value to an unsigned 64-bit integer of at most 20 digits" do
+    max_content_length = Integer.to_string(0xFFFFFFFFFFFFFFFF)
+    too_large = Integer.to_string(0xFFFFFFFFFFFFFFFF + 1)
+
+    assert content_length_header(max_content_length) == {:ok, 0xFFFFFFFFFFFFFFFF}
+
+    assert content_length_header(too_large) ==
+             {:error, {:invalid_content_length_header, too_large}}
+
+    assert content_length_header("0" <> max_content_length) ==
+             {:error, {:invalid_content_length_header, "0" <> max_content_length}}
+
+    huge = String.duplicate("9", 250_000)
+
+    assert content_length_header(huge) ==
+             {:error, {:invalid_content_length_header, huge}}
+  end
+
   test "connection_header/1" do
     assert connection_header("close") == {:ok, ["close"]}
     assert connection_header("close  ") == {:ok, ["close"]}

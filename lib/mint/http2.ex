@@ -417,7 +417,8 @@ defmodule Mint.HTTP2 do
       the header and `value` is the invalid value.
 
     * `{:invalid_content_length_header, value}` - when the `content-length` header of a
-      response is not a non-negative integer. `value` is the received value.
+      response is not a non-negative integer up to 64 bits (`0xFFFFFFFFFFFFFFFF`, at most
+      20 digits). `value` is the received value.
 
     * `:disagreeing_content_length_headers` - when a response contains `content-length`
       headers with different values.
@@ -2676,15 +2677,10 @@ defmodule Mint.HTTP2 do
         {:ok, nil}
 
       [value | rest] ->
-        cond do
-          Enum.any?(rest, &(&1 != value)) ->
-            {:error, :disagreeing_content_length_headers}
-
-          not ParsingTools.only_digits?(value) ->
-            {:error, {:invalid_content_length_header, value}}
-
-          true ->
-            {:ok, String.to_integer(value)}
+        if Enum.any?(rest, &(&1 != value)) do
+          {:error, :disagreeing_content_length_headers}
+        else
+          ParsingTools.parse_content_length(value)
         end
     end
   end

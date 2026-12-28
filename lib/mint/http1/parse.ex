@@ -103,11 +103,7 @@ defmodule Mint.HTTP1.Parse do
   defp chunk_extensions(_data, _state), do: :error
 
   def content_length_header(string) do
-    if ParsingTools.only_digits?(string) do
-      {:ok, String.to_integer(string)}
-    else
-      {:error, {:invalid_content_length_header, string}}
-    end
+    ParsingTools.parse_content_length(string)
   end
 
   # RFC 9112 5.1: optional whitespace around the field value is not part of it.

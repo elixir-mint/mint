@@ -556,6 +556,53 @@ defmodule Mint.HTTP1Test do
     assert_closed_and_released(conn)
   end
 
+  test "accepts a content-length header at the 64-bit limit", %{conn: conn} do
+    {:ok, conn, ref} = HTTP1.request(conn, "GET", "/", [], nil)
+    max_content_length = Integer.to_string(0xFFFFFFFFFFFFFFFF)
+    response = "HTTP/1.1 200 OK\r\ncontent-length: " <> max_content_length <> "\r\n\r\n"
+
+    assert {:ok, conn, [{:status, ^ref, 200}, {:headers, ^ref, headers}]} =
+             HTTP1.stream(conn, {:tcp, conn.socket, response})
+
+    assert headers == [{"content-length", max_content_length}]
+
+    assert {:ok, _conn, [{:data, ^ref, "x"}]} =
+             HTTP1.stream(conn, {:tcp, conn.socket, "x"})
+  end
+
+  test "rejects a content-length header exceeding the 64-bit limit", %{port: port} do
+    for value <- [
+          Integer.to_string(0xFFFFFFFFFFFFFFFF + 1),
+          "0" <> Integer.to_string(0xFFFFFFFFFFFFFFFF),
+          String.duplicate("9", 250_000)
+        ] do
+      assert {:ok, conn} = HTTP1.connect(:http, "localhost", port)
+      {:ok, conn, ref} = HTTP1.request(conn, "GET", "/", [], nil)
+      response = "HTTP/1.1 200 OK\r\ncontent-length: " <> value <> "\r\n\r\nx"
+
+      assert {:error, conn, %HTTPError{reason: {:invalid_content_length_header, ^value}},
+              [{:status, ^ref, 200}]} = HTTP1.stream(conn, {:tcp, conn.socket, response})
+
+      assert_closed_and_released(conn)
+    end
+  end
+
+  test "rejects a huge content-length header when max_header_list_size is :infinity", %{
+    port: port
+  } do
+    assert {:ok, conn} =
+             HTTP1.connect(:http, "localhost", port, max_header_list_size: :infinity)
+
+    {:ok, conn, ref} = HTTP1.request(conn, "GET", "/", [], nil)
+    value = String.duplicate("9", 1_300_000)
+    response = "HTTP/1.1 200 OK\r\ncontent-length: " <> value <> "\r\n\r\nx"
+
+    assert {:error, conn, %HTTPError{reason: {:invalid_content_length_header, ^value}},
+            [{:status, ^ref, 200}]} = HTTP1.stream(conn, {:tcp, conn.socket, response})
+
+    assert_closed_and_released(conn)
+  end
+
   test "error with invalid status line", %{conn: conn} do
     {:ok, conn, _ref} = HTTP1.request(conn, "GET", "/", [], nil)
     response = "HELLO 200 OK\r\n"

@@ -98,7 +98,8 @@ defmodule Mint.HTTP1 do
       as the `transfer-encoding` headers are in the response.
 
     * `{:invalid_content_length_header, value}` - when the value of the `content-length`
-      header is invalid, that is, is not an non-negative integer.
+      header is invalid, that is, is not a non-negative integer up to 64 bits
+      (`0xFFFFFFFFFFFFFFFF`, at most 20 digits).
 
     * `:empty_token_list` - when a header that is supposed to contain a list of tokens
       (such as the `connection` header) doesn't contain any.
