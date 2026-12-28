@@ -1,7 +1,7 @@
 defmodule Mint.MixProject do
   use Mix.Project
 
-  @version "1.12.1"
+  @version "1.12.2"
   @repo_url "https://github.com/elixir-mint/mint"
 
   def project do

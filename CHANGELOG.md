@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.12.2
+
+### Security
+
+  * Bound parsed `content-length` header values to unsigned 64-bit integers (`0xFFFFFFFFFFFFFFFF`, at most 20 digits) in `Mint.HTTP1` and `Mint.HTTP2`. Previously, server-supplied `content-length` values were parsed with `String.to_integer/1` without a digit or magnitude limit, letting a malicious HTTP/1 server force repeated full bignum allocations and copies on every body fragment (and raising `SystemLimitError` when `:max_header_list_size` is `:infinity`). This is a fix for **CVE-2026-155482** (GitHub advisory [GHSA-342q-p7p7-qqcm](https://github.com/elixir-mint/mint/security/advisories/GHSA-342q-p7p7-qqcm)).
+
+### Bug Fixes and Improvements
+
+  * Accept `obs-text` (`0x80`–`0xFF`) in HTTP/1 request header and trailer values, matching responses and HTTP/2 requests.
+
 ## v1.12.1
 
 ### Bug Fixes and Improvements
