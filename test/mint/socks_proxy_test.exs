@@ -248,6 +248,27 @@ defmodule Mint.SOCKSProxyTest do
     assert :gen_tcp.accept(listen_socket, 100) == {:error, :timeout}
   end
 
+  test "invalid IP address tuples don't open a proxy connection" do
+    {listen_socket, proxy_port} = listen()
+
+    # An out-of-range IPv6 segment would otherwise be truncated by the
+    # 16-bit encoding (65536 becomes 0), silently connecting to a different
+    # address than the one given.
+    for address <- [{127, 0, 0, 256}, {127, 0, 0, -1}, {0, 0, 0, 0, 0, 0, 0, 65_536}] do
+      assert {:error,
+              %Mint.HTTPError{reason: {:proxy, {:socks5, {:invalid_address, ^address}}}} =
+                error} =
+               HTTP.connect(:http, address, 80,
+                 hostname: "localhost",
+                 proxy: {:socks5, "localhost", proxy_port, []}
+               )
+
+      assert Mint.HTTPError.message(error) =~ "invalid IP address"
+    end
+
+    assert :gen_tcp.accept(listen_socket, 100) == {:error, :timeout}
+  end
+
   test "closes the tunnel when setting up the origin connection raises" do
     {listener, origin_port} = listen()
 

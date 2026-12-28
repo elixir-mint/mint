@@ -145,12 +145,24 @@ defmodule Mint.SOCKSProxy do
   end
 
   # A hostname is sent unresolved so that the proxy does the DNS lookup.
+  # Tuple elements are validated here: an out-of-range IPv6 segment would
+  # otherwise be silently truncated by the 16-bit encoding below, and an
+  # out-of-range IPv4 octet would only fail when the request is sent, after
+  # the proxy connection has been opened.
   defp encode_address(address) when tuple_size(address) == 4 do
-    {:ok, [@atyp_ipv4 | Tuple.to_list(address)]}
+    if Enum.all?(Tuple.to_list(address), &(&1 in 0..255)) do
+      {:ok, [@atyp_ipv4 | Tuple.to_list(address)]}
+    else
+      {:error, socks_error({:invalid_address, address})}
+    end
   end
 
   defp encode_address(address) when tuple_size(address) == 8 do
-    {:ok, [@atyp_ipv6 | Enum.map(Tuple.to_list(address), &<<&1::16>>)]}
+    if Enum.all?(Tuple.to_list(address), &(&1 in 0..65_535)) do
+      {:ok, [@atyp_ipv6 | Enum.map(Tuple.to_list(address), &<<&1::16>>)]}
+    else
+      {:error, socks_error({:invalid_address, address})}
+    end
   end
 
   defp encode_address(:loopback) do
@@ -235,6 +247,10 @@ defmodule Mint.SOCKSProxy do
 
   defp format_socks5_error(:auth_failed), do: "the proxy rejected the username and password"
   defp format_socks5_error(:hostname_too_long), do: "the hostname is longer than 255 bytes"
+
+  defp format_socks5_error({:invalid_address, address}),
+    do: "invalid IP address: #{inspect(address)}"
+
   defp format_socks5_error(:general_failure), do: "general SOCKS server failure"
   defp format_socks5_error(:connection_not_allowed), do: "connection not allowed by ruleset"
   defp format_socks5_error(:network_unreachable), do: "network unreachable"
